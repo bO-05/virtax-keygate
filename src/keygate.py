@@ -10,7 +10,7 @@ before its guest hook rotates credentials.
 Real secret arrives via env var injected from virtax secret store; never logged,
 never returned. Upstream allowlist from config JSON.
 """
-import json, os, socket, sys, time, secrets, hashlib, threading, urllib.request, urllib.error
+import json, os, socket, ssl, sys, time, secrets, hashlib, threading, urllib.request, urllib.error, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # ---------- minimal gRPC WhoIs over unix socket (HTTP/2 prior knowledge) ----------
@@ -134,6 +134,50 @@ def verify_audit(path):
         prev, n = rec["hash"], n + 1
     return True, n, None
 
+def normalize_path(raw):
+    """First principles: the allowlist must judge the ROUTE the upstream
+    will see, not the raw string. /v1/../admin/keys and /v1/%2e%2e/admin
+    both start with /v1/ as strings and both escape it as routes on any
+    upstream that normalizes dot-segments. Returns (path, query) with the
+    path percent-decoded for judging, or None for anything unsafe:
+    absolute-form URLs, backslashes, control chars, dot segments, or
+    empty segments (//). Query is split off so it never reaches the audit
+    log (callers put secrets in query strings)."""
+    try:
+        parts = urllib.parse.urlsplit(raw)
+    except Exception:
+        return None
+    if parts.scheme or parts.netloc or "\\" in raw:
+        return None
+    path = urllib.parse.unquote(parts.path)
+    if not path.startswith("/") or any(ord(c) < 32 for c in path):
+        return None
+    segments = path.split("/")[1:]
+    if any(seg in (".", "..") for seg in segments):
+        return None
+    if any(seg == "" for seg in segments[:-1]):  # // inside; trailing / ok
+        return None
+    return path, parts.query
+
+def route_allowed(allow, method, path):
+    """Prefix match on segment boundaries: an allow prefix of /v1 must
+    not bless /v1evil. Prefix /v1/ blesses /v1/<anything> only."""
+    for a in allow:
+        if a["method"] != method:
+            continue
+        prefix = a["prefix"]
+        if prefix.endswith("/"):
+            if path.startswith(prefix):
+                return True
+        elif path == prefix or path.startswith(prefix + "/"):
+            return True
+    return False
+
+def err(code, message, hint):
+    """Structured error: stable code for programs, plain message + next step
+    for humans (incumbent bar: Doppler/Infisical errors say what to do)."""
+    return {"error": message, "code": code, "hint": hint}
+
 class Keygate:
     def __init__(self, config, real_secret, worker_sock=None, audit_path="audit.jsonl"):
         self.upstream = config.get("upstream", "http://127.0.0.1:18080").rstrip("/")
@@ -146,6 +190,16 @@ class Keygate:
         self.state_path = config.get("state_path") or os.path.join(
             os.path.dirname(os.path.abspath(audit_path)), "keygate-state.json")
         self.bindings = self._load_state()
+        # Who may USE the proxy, not just hold a dummy: None = any machine
+        # that can reach the gateway may register (demo default, stated in
+        # README threat model); a list = only those identities, ever.
+        allowed = config.get("allowed_identities")
+        self.allowed_identities = set(allowed) if allowed else None
+        # Identity strength: with a worker socket configured, a WhoIs
+        # failure must not silently downgrade fork binding to source
+        # address. Fallback is opt-in; without a worker (local dev) the
+        # address identity is explicit and doctor flags it.
+        self.allow_address_fallback = bool(config.get("allow_address_fallback"))
         self.rate = {}       # identity -> [timestamps]
         self.rate_limit = config.get("rate_limit_per_min", 60)
         self.lock = threading.Lock()          # audit chain
@@ -160,6 +214,7 @@ class Keygate:
             return {}
 
     def _save_state(self):
+        os.makedirs(os.path.dirname(os.path.abspath(self.state_path)), exist_ok=True)
         tmp = self.state_path + ".tmp"
         with open(tmp, "w") as f:
             json.dump({"bindings": self.bindings}, f)
@@ -197,8 +252,12 @@ class Keygate:
                 self.audit(event="whois_error", src=src_ip, error=str(e)[:200])
         return "addr:" + src_ip, "source-address"
 
-    def register(self, src_ip):
-        ident, src = self.identity(src_ip)
+    def identity_trusted(self, src):
+        return src == "whois" or not self.worker_sock or self.allow_address_fallback
+
+    def register(self, src_ip, ident=None, src=None):
+        if ident is None:  # direct callers; handle() passes its one lookup
+            ident, src = self.identity(src_ip)
         token = "dmy_" + secrets.token_hex(16)
         th = hashlib.sha256(token.encode()).hexdigest()
         rotated = 0
@@ -209,6 +268,13 @@ class Keygate:
             for old, rec in self.bindings.items():
                 if rec["identity"] == ident and not rec.get("revoked"):
                     rec["revoked"] = True; rotated += 1
+            # Prune long-revoked bindings so register spam cannot grow the
+            # state file without bound; recent revocations stay so check
+            # can still say "revoked" instead of "unknown".
+            cutoff = time.time() - 7 * 86400
+            for old in [h for h, r in self.bindings.items()
+                        if r.get("revoked") and r.get("created", 0) < cutoff]:
+                del self.bindings[old]
             self.bindings[th] = {"identity": ident, "created": round(time.time(), 3),
                                  "revoked": False}
             self._save_state()
@@ -227,43 +293,81 @@ class Keygate:
         self.audit(event="revoke", identity=ident)
         return True
 
-    def handle(self, method, path, headers, body, src_ip):
+    def handle(self, method, raw_path, headers, body, src_ip):
         ident, src = self.identity(src_ip)
+        token = headers.get("authorization", "").removeprefix("Bearer ").strip()
+        norm = normalize_path(raw_path)
+        path, query = norm if norm else (raw_path.split("?")[0], "")
         if path == "/keygate/register" and method == "POST":
-            token, _ = self.register(src_ip)
+            if not self.identity_trusted(src):
+                self.audit(event="deny", reason="identity_unverified", identity=ident, path=path)
+                return 503, err("identity_unverified", "worker WhoIs unavailable; refusing to bind a token to a source address", "operator: check the worker socket, or explicitly set allow_address_fallback if address binding is acceptable")
+            if self.allowed_identities is not None and ident not in self.allowed_identities:
+                self.audit(event="deny", reason="identity_not_allowed", identity=ident, path=path)
+                return 403, err("identity_not_allowed", "this machine is not on the operator allowlist for secret use", "ask the operator to add this machine identity to allowed_identities")
+            token, _ = self.register(src_ip, ident, src)
             return 200, {"dummy_token": token, "identity": ident}
         if path == "/keygate/whoami" and method == "GET":
-            return 200, {"identity": ident, "identity_source": src, "src": src_ip}
-        token = headers.get("authorization", "").removeprefix("Bearer ").strip()
+            return 200, {"identity": ident, "identity_source": src, "src": src_ip,
+                         "identity_trusted": self.identity_trusted(src),
+                         "registration": "allowlist" if self.allowed_identities else "open",
+                         "allowed": self.allowed_identities is None or ident in self.allowed_identities}
+        if path == "/keygate/check" and method == "GET":
+            # Token validity without touching upstream or the rate limit, so
+            # CLIs/doctors can probe before launching the real app.
+            th = hashlib.sha256(token.encode()).hexdigest() if token else ""
+            with self.state_lock:
+                rec = dict(self.bindings[th]) if th in self.bindings else None
+            if not self.identity_trusted(src):
+                return 200, {"valid": False, "identity": ident, **err("identity_unverified", "worker WhoIs unavailable; token binding cannot be verified", "operator: check the worker socket")}
+            if self.allowed_identities is not None and ident not in self.allowed_identities:
+                return 200, {"valid": False, "identity": ident, **err("identity_not_allowed", "this machine is not on the operator allowlist for secret use", "ask the operator to add this machine identity to allowed_identities")}
+            if not token or rec is None:
+                return 200, {"valid": False, "identity": ident, **err("unknown_token", "unknown dummy token", "register first: keygate register")}
+            if rec.get("revoked"):
+                return 200, {"valid": False, "identity": ident, **err("token_revoked", "dummy token revoked or rotated", "register for a fresh one: keygate register")}
+            if rec["identity"] != ident:
+                return 200, {"valid": False, "identity": ident, **err("token_bound_to_other_machine", "dummy token is bound to a different machine", "fork guard: register this machine's own token: keygate register")}
+            return 200, {"valid": True, "identity": ident, "identity_source": src}
         if path == "/keygate/revoke" and method == "POST":
             if self.revoke(token, ident):
                 return 200, {"revoked": True, "identity": ident}
             self.audit(event="deny", reason="revoke_not_owner", identity=ident, path=path)
-            return 403, {"error": "token not owned by this machine or already revoked"}
+            return 403, err("revoke_not_owner", "token not owned by this machine or already revoked", "only the machine a token is bound to can revoke it; check with: keygate check")
+        if norm is None:
+            self.audit(event="deny", reason="invalid_path", identity=ident, method=method, path=path)
+            return 403, err("invalid_path", f"path not accepted: {method} {path}", "use a plain absolute path without dot segments, //, or backslashes")
+        if not self.identity_trusted(src):
+            self.audit(event="deny", reason="identity_unverified", identity=ident, path=path)
+            return 503, err("identity_unverified", "worker WhoIs unavailable; refusing to forward on a source-address identity", "operator: check the worker socket, or explicitly set allow_address_fallback")
+        if self.allowed_identities is not None and ident not in self.allowed_identities:
+            self.audit(event="deny", reason="identity_not_allowed", identity=ident, path=path)
+            return 403, err("identity_not_allowed", "this machine is not on the operator allowlist for secret use", "ask the operator to add this machine identity to allowed_identities")
         th = hashlib.sha256(token.encode()).hexdigest() if token else ""
         with self.state_lock:
             rec = dict(self.bindings[th]) if th in self.bindings else None
         bound = rec["identity"] if rec else None
         if not token or bound is None:
             self.audit(event="deny", reason="unknown_token", identity=ident, path=path)
-            return 403, {"error": "unknown dummy token; register first"}
+            return 403, err("unknown_token", "unknown dummy token", "register first: keygate register (or keygate run -- <cmd> auto-registers)")
         if rec.get("revoked"):
             self.audit(event="deny", reason="token_revoked", identity=ident, path=path)
-            return 403, {"error": "dummy token revoked or rotated; register for a fresh one"}
+            return 403, err("token_revoked", "dummy token revoked or rotated", "register for a fresh one: keygate register")
         if bound != ident:
             self.audit(event="deny", reason="token_bound_to_other_machine",
                        identity=ident, bound_to=bound, path=path)
-            return 403, {"error": "dummy token is bound to a different machine (fork must register its own)"}
-        if not any(a["method"] == method and path.startswith(a["prefix"]) for a in self.allow):
+            return 403, err("token_bound_to_other_machine", "dummy token is bound to a different machine", "this is the fork guard working: register this machine's own token: keygate register")
+        if not route_allowed(self.allow, method, path):
             self.audit(event="deny", reason="route_not_allowlisted", identity=ident, method=method, path=path)
-            return 403, {"error": "route not allowlisted"}
+            return 403, err("route_not_allowlisted", f"route not allowlisted: {method} {path}", "ask the operator to add it to the gateway allowlist, or use an allowlisted route")
         now = time.time()
         hits = [t for t in self.rate.get(ident, []) if now - t < 60]
         if len(hits) >= self.rate_limit:
             self.audit(event="deny", reason="rate_limit", identity=ident, path=path)
-            return 429, {"error": "rate limit"}
+            return 429, err("rate_limit", "rate limit for this machine", "slow down and retry; the limit is per machine per minute")
         hits.append(now); self.rate[ident] = hits
-        req = urllib.request.Request(self.upstream + path, data=body or None, method=method,
+        target = self.upstream + urllib.parse.quote(path, safe="/-._~!$&'()*+,;=:@") + (("?" + query) if query else "")
+        req = urllib.request.Request(target, data=body or None, method=method,
             headers={"Authorization": "Bearer " + self.real_secret,
                      "Content-Type": headers.get("content-type", "application/json"),
                      "X-Keygate-Machine": ident})
@@ -281,33 +385,27 @@ class Keygate:
             payload, status = e.read(), e.code
         except Exception as e:
             self.audit(event="upstream_error", req=req_id, identity=ident, path=path, error=str(e)[:200])
-            return 502, {"error": "upstream unreachable"}
+            return 502, err("upstream_unreachable", "upstream unreachable from the gateway", "your token and route were fine; the operator should check the upstream service")
         self.audit(event="allow", req=req_id, identity=ident, identity_source=src, method=method,
                    path=path, status=status, bytes=len(payload),
                    latency_ms=round((time.time()-t0)*1000, 1))
         return status, payload
 
-def main():
-    if len(sys.argv) > 2 and sys.argv[1] == "--verify-audit":
-        ok, n, err = verify_audit(sys.argv[2])
-        print(f"audit chain {'OK' if ok else 'BROKEN'}: {n} records" + (f", {err}" if err else ""))
-        sys.exit(0 if ok else 1)
-    listen, config_path, worker = "169.254.169.254", None, None
-    for a in sys.argv[1:]:
-        if a.startswith("--listen="): listen = a.split("=", 1)[1]
-        elif a.startswith("--config="): config_path = a.split("=", 1)[1]
-        elif a.startswith("--worker="): worker = a.split("=", 1)[1]
-    config = {}
-    if config_path and os.path.exists(config_path):
-        config = json.load(open(config_path)) or {}
-    config.setdefault("state_path", os.environ.get("KEYGATE_STATE") or None)
-    if not config["state_path"]:
-        del config["state_path"]
-    kg = Keygate(config, os.environ.get("REAL_SECRET", "").strip(), worker,
-                 audit_path=os.environ.get("KEYGATE_AUDIT", "audit.jsonl"))
-    print(f"keygate listening {listen}:80 upstream={kg.upstream} secret_present={bool(kg.real_secret)} "
-          f"bindings_loaded={len(kg.bindings)} state={kg.state_path}", flush=True)
 
+def make_tls_context(cert, key):
+    """HTTPS termination, fail-closed: both cert+key or neither. A half
+    config must never silently fall back to plain HTTP inside the fabric,
+    where any machine could sniff dummy tokens in flight."""
+    if not cert and not key:
+        return None
+    if not cert or not key:
+        raise ValueError("TLS needs both cert and key (KEYGATE_TLS_CERT + KEYGATE_TLS_KEY); refusing plain-HTTP fallback")
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.load_cert_chain(cert, key)  # raises on missing/mismatched files
+    return ctx
+
+def make_server(kg, listen, port, tls_context=None):
     class H(BaseHTTPRequestHandler):
         def _go(self, method):
             body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
@@ -321,7 +419,64 @@ def main():
         def do_GET(self): self._go("GET")
         def do_POST(self): self._go("POST")
         def log_message(self, *a): pass
-    ThreadingHTTPServer((listen, 80), H).serve_forever()
+    srv = ThreadingHTTPServer((listen, port), H)
+    if tls_context is not None:
+        srv.socket = tls_context.wrap_socket(srv.socket, server_side=True)
+    return srv
+
+def main():
+    if len(sys.argv) > 2 and sys.argv[1] == "--verify-audit":
+        ok, n, err = verify_audit(sys.argv[2])
+        print(f"audit chain {'OK' if ok else 'BROKEN'}: {n} records" + (f", {err}" if err else ""))
+        sys.exit(0 if ok else 1)
+    listen, config_path, worker = "169.254.169.254", None, None
+    port = int(os.environ["KEYGATE_PORT"]) if os.environ.get("KEYGATE_PORT") else None
+    tls_cert = os.environ.get("KEYGATE_TLS_CERT") or None
+    tls_key = os.environ.get("KEYGATE_TLS_KEY") or None
+    for a in sys.argv[1:]:
+        if a.startswith("--listen="): listen = a.split("=", 1)[1]
+        elif a.startswith("--config="): config_path = a.split("=", 1)[1]
+        elif a.startswith("--worker="): worker = a.split("=", 1)[1]
+        elif a.startswith("--port="): port = int(a.split("=", 1)[1])
+        elif a.startswith("--tls-cert="): tls_cert = a.split("=", 1)[1]
+        elif a.startswith("--tls-key="): tls_key = a.split("=", 1)[1]
+    config = {}
+    if config_path and os.path.exists(config_path):
+        config = json.load(open(config_path)) or {}
+    config.setdefault("state_path", os.environ.get("KEYGATE_STATE") or None)
+    if not config["state_path"]:
+        del config["state_path"]
+    if os.environ.get("KEYGATE_ALLOWED_IDENTITIES"):
+        config["allowed_identities"] = [x.strip() for x in
+            os.environ["KEYGATE_ALLOWED_IDENTITIES"].split(",") if x.strip()]
+    if os.environ.get("KEYGATE_ALLOW_ADDRESS_FALLBACK") == "1":
+        config["allow_address_fallback"] = True
+    real_secret = os.environ.get("REAL_SECRET", "").strip()
+    if not real_secret and os.environ.get("KEYGATE_ALLOW_EMPTY_SECRET") != "1":
+        # Fail closed like half-configured TLS: a gateway with no secret
+        # forwarding empty Bearer tokens looks alive and protects nothing.
+        print("keygate refusing to start: REAL_SECRET is empty "
+              "(set KEYGATE_ALLOW_EMPTY_SECRET=1 only for a local echo demo)",
+              file=sys.stderr, flush=True)
+        sys.exit(2)
+    kg = Keygate(config, real_secret, worker,
+                 audit_path=os.environ.get("KEYGATE_AUDIT", "audit.jsonl"))
+    try:
+        tls_context = make_tls_context(tls_cert, tls_key)
+    except Exception as e:
+        print(f"keygate refusing to start: {e}", file=sys.stderr, flush=True)
+        sys.exit(2)
+    if port is None:
+        port = 443 if tls_context else 80
+    if worker and not os.path.exists(worker):
+        print(f"keygate WARNING: worker socket {worker} does not exist; "
+              "WhoIs will fail and register/forward will refuse (503) "
+              "unless allow_address_fallback is set", file=sys.stderr, flush=True)
+    print(f"keygate listening {listen}:{port} tls={'on' if tls_context else 'off'} upstream={kg.upstream} "
+          f"secret_present={bool(kg.real_secret)} bindings_loaded={len(kg.bindings)} state={kg.state_path} "
+          f"registration={'allowlist(%d)' % len(kg.allowed_identities) if kg.allowed_identities else 'open-any-machine'} "
+          f"identity={'whois-required' if worker and not kg.allow_address_fallback else 'address-allowed'}", flush=True)
+    make_server(kg, listen, port, tls_context).serve_forever()
 
 if __name__ == "__main__":
     main()

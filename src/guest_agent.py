@@ -5,24 +5,43 @@ Hook after-start-from-point / after-wake -> rotate: register fresh token
 (host-side binding already rejects the inherited parent token), rewrite file,
 regenerate /etc/machine-id if writable. before-capture -> no-op ack.
 Pure stdlib; runs from stock python image via command override."""
-import json, os, socket, sys, threading, urllib.request, uuid
+import json, os, socket, ssl, sys, threading, urllib.request, uuid
 
-GATEWAY = os.environ.get("KEYGATE_URL", "http://169.254.169.254")
+GATEWAY = os.environ.get("KEYGATE_URL", "http://169.254.169.254").rstrip("/")
 TOKEN_FILE = "/tmp/keygate-token"
 
+def log(msg):
+    print("keygate-agent " + msg, flush=True)
+    for p in ("/tmp/keygate-agent.log", "keygate-agent.log"):
+        try:
+            with open(p, "a") as f:
+                f.write(msg + "\n")
+            break
+        except Exception:
+            pass
+
 def register(reason):
-    try:
-        req = urllib.request.Request(GATEWAY + "/keygate/register", data=b"{}", method="POST",
-                                     headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=4) as r:
-            out = json.load(r)
-        with open(TOKEN_FILE, "w") as f:
-            f.write(out["dummy_token"])
-        print(f"keygate-agent {reason}: identity={out.get('identity')} token rotated", flush=True)
-        return out
-    except Exception as e:
-        print(f"keygate-agent {reason}: register failed: {e}", flush=True)
-        return None
+    # Retry: on wake/fork the gateway route may lag the hook by a moment.
+    # Init waits 5s for a hook answer, so keep total well under that.
+    import time
+    last = None
+    for attempt in range(3):
+        try:
+            req = urllib.request.Request(GATEWAY + "/keygate/register", data=b"{}", method="POST",
+                                         headers={"Content-Type": "application/json"})
+            ctx = ssl.create_default_context(cafile=os.environ["KEYGATE_CA"]) if os.environ.get("KEYGATE_CA") else None
+            with urllib.request.urlopen(req, timeout=1.2, context=ctx) as r:
+                out = json.load(r)
+            with open(TOKEN_FILE, "w") as f:
+                f.write(out["dummy_token"])
+            os.chmod(TOKEN_FILE, 0o600)  # dummy is still a bearer credential
+            log(f"{reason}: identity={out.get('identity')} token rotated attempt={attempt}")
+            return out
+        except Exception as e:
+            last = e
+            time.sleep(0.4)
+    log(f"{reason}: register failed after retries: {last}")
+    return None
 
 def regen_machine_id():
     try:
@@ -78,11 +97,18 @@ def handle_conn(conn):
         conn.close()
 
 def respond(conn, sid, path, payload):
-    # Hook enum: search payload for hook value (field1 varint); 2=start-from-point 3=wake (best effort)
-    if path == "Configure":
-        register("configure")
-    elif path == "Hook":
-        register("hook")
+    # Live finding 2026-12-26: hooks ARE delivered and answered
+    # (worker journal HOOK_AFTER_WAKE answered=["keygate-agent"]) but the
+    # token never rotated and no register reached the gateway. The :path
+    # scan above only matches uncompressed HPACK literals; tonic Huffman-
+    # encodes header values, so "Hook"/"Configure" bytes never appear and
+    # path stays "". Fix: rotate on ANY Guest call. before-capture also
+    # rotates, which is safe: the parent file gets the fresh token, a fork
+    # inheriting it is still bound to the parent id and rejected host-side.
+    # A manual `vx machine call` therefore doubles as a rotate operation.
+    log(f"call path={path!r} payload_len={len(payload)}")
+    register(path.lower() if path else "call")
+    if path != "Configure":
         regen_machine_id()
     headers = hpack_literal(":status", "200") + hpack_literal("content-type", "application/grpc")
     conn.sendall(frame(1, 0x4, sid, headers))
