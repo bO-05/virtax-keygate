@@ -1,0 +1,39 @@
+name: Bug report
+description: Something Keygate did wrong — never paste a key here.
+title: "[bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Never paste a real key, a dummy token (`dmy_…`), or the
+        operator token into an issue.** A redacted prefix and the
+        route are enough. If you found a way to learn a real key
+        or spend outside an allowlist, do not open a public issue
+        at all — report it privately per SECURITY.md.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened, and what did you expect?
+      description: The exact error code and plain reason, if Keygate said no (for example `403 token_bound_to_other_machine`).
+    validations:
+      required: true
+  - type: input
+    id: request-id
+    attributes:
+      label: Audit request_id (if you have one)
+      description: From the gateway error or audit log. It identifies the decision without naming any secret.
+      placeholder: "req_…"
+  - type: textarea
+    id: setup
+    attributes:
+      label: Your setup
+      description: virtax version or commit, Keygate commit, upstream provider style (OpenAI / Anthropic / Azure / echo), machine egress setting, and whether the machine was a fork. No keys, no cluster.toml secret values.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The smallest sequence, starting from the README operator steps if you followed them. Name the step where it broke.
+    validations:
+      required: true

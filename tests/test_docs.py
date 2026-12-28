@@ -225,6 +225,19 @@ check("recipes deny-all enroll + caps + streaming", all(x in _rec for x in ("ope
 check("SECURITY.md private report, never public secret", "do not open a public issue" in _secmd.lower() and "real key" in _secmd.lower())
 check("release checklist license held for owner", "LICENSE" in _rel and "owner approval" in _rel and not os.path.exists(os.path.join(ROOT,"LICENSE")))
 check("README links adoption docs", all(x in README for x in ("PROVIDER-RECIPES.md","SECURITY.md","RELEASE-CHECKLIST.md")))
+# Public checklist must not contradict the proven README (fresh-host live
+# 2026-12-28, 38 suites): a stranger reading stale blockers is misled.
+_rel_flat=" ".join(_rel.split())
+check("release checklist fresh-install done live, not pending",
+      "fresh host 2026-12-28" in _rel_flat
+      and "run pending" not in _rel_flat
+      and "[x] Stranger fresh-install" in _rel_flat)
+check("release checklist suite count current", "38/38" in _rel and "37/37" not in _rel)
+# Support surface: issue form asks for audit request_id and warns never
+# to paste keys, so the first external report cannot leak a secret.
+_tpl=_read(".github/ISSUE_TEMPLATE/bug_report.yml")
+check("issue template asks request_id, never keys",
+      "request_id" in _tpl and "never" in _tpl.lower() and "real key" in _tpl.lower())
 
 print(f"\n{'ALL PASS' if not fails else str(len(fails)) + ' FAILURES: ' + ', '.join(fails)}")
 sys.exit(1 if fails else 0)
