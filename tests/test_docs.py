@@ -231,6 +231,12 @@ check("openai recipe base carries /v1", "--base-as OPENAI_BASE_URL=/v1" in _rec 
 check("mistral recipe server_url one-liner, env alone insufficient",
       'server_url=os.environ["MISTRAL_BASE_URL"]' in _rec
       and "does not read" in _rec and "MISTRAL_BASE_URL" in _rec)
+# Anthropic SDKs since 2026-10-21 send ANTHROPIC_API_KEY as Bearer, not
+# x-api-key (platform.claude.com migration guide checked 2026-12-28);
+# x-api-key is the legacy fallback. Recipe/README must say current shape.
+check("anthropic recipe current Bearer shape, x-api-key legacy",
+      "Authorization: Bearer" in _rec and "legacy" in _rec.lower()
+      and "ANTHROPIC_AUTH_TOKEN" in _rec)
 check("SECURITY.md private report, never public secret", "do not open a public issue" in _secmd.lower() and "real key" in _secmd.lower())
 check("release checklist license held for owner", "LICENSE" in _rel and "owner approval" in _rel and not os.path.exists(os.path.join(ROOT,"LICENSE")))
 check("README links adoption docs", all(x in README for x in ("PROVIDER-RECIPES.md","SECURITY.md","RELEASE-CHECKLIST.md")))

@@ -56,7 +56,7 @@ Streaming chat (`stream: true`) passes through chunk by chunk;
 first token arrives before the upstream finishes (proven live
 against echo SSE 2026-12-27).
 
-## Anthropic-style (x-api-key)
+## Anthropic (Bearer today, x-api-key legacy)
 
     python3 scripts/fresh_cluster.py --ssh op@myhost --at 10.0.0.5 \
         --upstream https://api.anthropic.com \
@@ -66,9 +66,18 @@ against echo SSE 2026-12-27).
         --out cluster.toml
     keygate run --as ANTHROPIC_API_KEY --base-as ANTHROPIC_BASE_URL -- python app.py
 
-The dummy may arrive as `x-api-key`; the real key is injected back
-in that same style, `anthropic-version` forwarded (proven live
-2026-12-26 against echo).
+Current Anthropic SDKs (API version 2026-10-21 onward,
+platform.claude.com migration guide checked 2026-12-28) send
+`ANTHROPIC_API_KEY` as `Authorization: Bearer <key>`, not
+`x-api-key`; `x-api-key` is now the legacy fallback, and the Claude
+API accepts the real key in either header. Keygate handles both:
+the dummy may arrive in either style and the real key is injected
+back in that same style, `anthropic-version` forwarded (x-api-key
+shape proven live 2026-12-26 against echo; Bearer shape covered by
+`tests/test_interop.py`). One trap: if `ANTHROPIC_AUTH_TOKEN` is
+also set in the machine environment, unset it — the SDK holds one
+credential, and a leftover auth token is not the dummy Keygate
+issued, so calls would fail identity checks while `doctor` is green.
 
 ## Mistral (Bearer, native chat completions)
 

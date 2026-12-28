@@ -84,6 +84,21 @@ assert hdrs.get("content-type") == "application/vnd.demo+json", hdrs
 assert hdrs.get("x-request-id") == "req_upstream_2", hdrs
 assert "set-cookie" not in hdrs, hdrs
 
+# Current Anthropic shape (SDKs since 2026-10-21): dummy as Bearer,
+# anthropic-version forwarded, real key injected as Bearer upstream,
+# no x-api-key added. Claude API accepts either header (checked
+# platform.claude.com 2026-12-28); x-api-key above is legacy fallback.
+st, hdrs, out = call("POST", "/v1/messages",
+                     {"Authorization": "Bearer " + tok,
+                      "anthropic-version": "2026-10-21",
+                      "Content-Type": "application/json"},
+                     b"{}")
+assert st == 200, (st, out)
+assert SEEN.get("authorization") == "Bearer " + "real" + "-secret-xyz", SEEN
+assert "x-api-key" not in SEEN, SEEN
+assert SEEN.get("anthropic-version") == "2026-10-21", SEEN
+assert tok not in json.dumps(SEEN), SEEN
+
 # Azure shape: api-key header.
 st, _, out = call("GET", "/v1/charges", {"api-key": tok})
 assert st == 200, (st, out)

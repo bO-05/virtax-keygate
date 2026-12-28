@@ -41,7 +41,7 @@ write-only secret store. Every decision is audit-logged without secret values.
 
 Your existing SDK code keeps working with only a base-URL swap: the dummy
 may arrive the way your SDK already sends a key — `Authorization: Bearer`
-(OpenAI-style), `x-api-key` (Anthropic-style) or `api-key` (Azure-style) —
+(OpenAI, and Anthropic since its 2026-10-21 SDKs), `x-api-key` (legacy Anthropic) or `api-key` (Azure-style) —
 and the real secret is injected back in that same style. The SDK's own
 headers (`anthropic-version`, `Idempotency-Key`, `OpenAI-Organization`, …)
 are forwarded, and upstream response headers (`Content-Type`,
