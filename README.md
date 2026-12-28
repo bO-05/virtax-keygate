@@ -850,6 +850,7 @@ the ttfs machine on agent7: `keygate doctor` all good and
 | demo-day pre-flight one command, GO/NO-GO | `tests/test_demo_preflight.py` | yes: run live 2026-12-27 against the demo cluster after a box stop/start -- gateway memory had drifted from the file again, pre-flight rotated it back, GO, then doctor all-good and /v1/charges 200 real_secret_received=true secret_value_returned=false in the machine |
 | visual operator page (machine cards + revoke/reset buttons) | `tests/test_operator_page.py` | yes: rendered from live audit + revoke/unrevoke/reset button clicks 200 via page proxy 2026-12-27, page copied off host |
 | upstream down vs slow failure modes | `tests/test_failure_modes.py` | yes: 2026-12-28 in-machine slow echo (3s) + 1s timeout -> 504 `upstream_timeout`, fast route still 200; echo killed -> 502 `upstream_unreachable`; stalled error body (500 + partial body, then silence) + 1s timeout -> 504 `upstream_timeout`, fast route still 200; restored, doctor all-good + charges 200 |
+| real-provider proof harness, streaming chat sequence | `tests/test_provider_proof.py` | no: `--local-fake` proven vs fake OpenAI-style provider (deny-all enroll, stream TTFT/usage, fork copied-dummy 403, fork own dummy 200, revoke, dollar cap 429, off-list 403); real-provider call still owed, owner capped key in secret store, then `scripts/provider_proof.py --live` in-machine |
 | this README matches code/files | `tests/test_docs.py` | n/a (guards the labels above) |
 
 ## Layout
@@ -879,6 +880,11 @@ the ttfs machine on agent7: `keygate doctor` all good and
   demo story (eight asserted, timed beats against the real gateway
   code, fake upstream/identities; renders the operator page from
   the rehearsal's own audit; labelled local, not live proof).
+- `scripts/provider_proof.py` — real-provider proof harness:
+  `--local-fake` runs the full sequence vs a fake OpenAI-style
+  provider; `--live --model <id>` inside an enrolled machine streams
+  one real chat call with the dummy (env, never argv), measures
+  first-token/total time and usage, probes an off-list route.
 - `scripts/install.sh` — installs the CLI as `keygate` (`--dry-run`,
   optional PREFIX; upgrade = run it again).
 - `scripts/make_guest_service.py` — prints the cluster.toml guest-service
@@ -905,7 +911,7 @@ the ttfs machine on agent7: `keygate doctor` all good and
   + audit log (sha256 manifest, chain checked, no real secret).
 - `scripts/run_tests.py` — runs all local suites, one fresh temp dir
   each (shared-temp flakes removed); exit 0 only if all pass.
-- `tests/` — 37 local suites, all passing, one per claim in the proof
+- `tests/` — 38 local suites, all passing, one per claim in the proof
   index above: `tests/test_keygate.py` (register/allow/fork-reject),
   `tests/test_durable.py` (persistence, rotation, revoke, audit chain),
   `tests/test_tls.py` (fail-closed HTTPS), `tests/test_guest_agent.py`

@@ -79,6 +79,18 @@ own allowlist); the machine picks by base-URL path
 Proven live 2026-12-26 with two echo upstreams; see README
 "Many APIs, one dummy".
 
+## Prove it against your provider (one command)
+
+    python3 scripts/provider_proof.py --local-fake
+    # inside the enrolled machine, real key only in the secret store:
+    keygate run --as KEYGATE_TOKEN -- python3 provider_proof.py \
+        --live --model <your-model> --json proof.json
+
+Local-fake proves the harness (deny-all enroll, streaming, fork
+copied-dummy denied, fork own dummy, revoke, dollar cap). Live
+streams one small real call and measures first-token time and usage;
+the fork/revoke/cap host steps are listed in its JSON report.
+
 ## What a recipe does not give you
 
 No teams/RBAC, no HA/multi-node, no transparent interception
