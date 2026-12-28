@@ -47,8 +47,10 @@ The `=/v1` matters: the OpenAI SDK appends only `/chat/completions`
 to its base URL (its own default base ends `/v1`), so a bare gateway
 base would send `POST /chat/completions` into the `/v1/...` allowlist
 and the first call would 403 while `keygate doctor` is green.
-Anthropic and Mistral SDKs append `/v1/...` themselves, so their
-recipes below keep the bare base.
+The Anthropic SDK appends `/v1/...` itself and reads
+`ANTHROPIC_BASE_URL`, so its recipe below keeps the bare base.
+Mistral also appends `/v1/...`, but its Python SDK does not read a
+base-URL env var at all — see the one code line in its recipe.
 
 Streaming chat (`stream: true`) passes through chunk by chunk;
 first token arrives before the upstream finishes (proven live
@@ -77,6 +79,17 @@ in that same style, `anthropic-version` forwarded (proven live
         --budget-total-usd 5 --budget-window-seconds 86400 \
         --out cluster.toml
     keygate run --as MISTRAL_API_KEY --base-as MISTRAL_BASE_URL -- python app.py
+
+One code line is required: the Mistral Python SDK does not read
+`MISTRAL_BASE_URL` (or any base-URL env var; Mistral docs/PyPI
+checked 2026-12-28) — without this, your app calls
+`api.mistral.ai` directly with the dummy and fails while
+`keygate doctor` is green:
+
+    import os
+    from mistralai import Mistral
+    client = Mistral(api_key=os.environ["MISTRAL_API_KEY"],
+                     server_url=os.environ["MISTRAL_BASE_URL"])
 
 Cheapest proof model: `mistral-small-latest` ($0.15 input / $0.60
 output per million tokens, Mistral pricing checked 2026-12-28; the

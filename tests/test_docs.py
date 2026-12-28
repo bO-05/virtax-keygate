@@ -225,6 +225,12 @@ check("recipes deny-all enroll + caps + streaming", all(x in _rec for x in ("ope
 # OpenAI SDK appends only /chat/completions to its base, so the recipe
 # and quickstart must carry =/v1 or the first real call 403s.
 check("openai recipe base carries /v1", "--base-as OPENAI_BASE_URL=/v1" in _rec and "--base-as OPENAI_BASE_URL=/v1" in README)
+# Mistral Python SDK reads no MISTRAL_BASE_URL env (docs.mistral.ai/PyPI
+# checked 2026-12-28): only server_url= in code. Recipe must say so and
+# show the one line, or the dummy goes straight to api.mistral.ai.
+check("mistral recipe server_url one-liner, env alone insufficient",
+      'server_url=os.environ["MISTRAL_BASE_URL"]' in _rec
+      and "does not read" in _rec and "MISTRAL_BASE_URL" in _rec)
 check("SECURITY.md private report, never public secret", "do not open a public issue" in _secmd.lower() and "real key" in _secmd.lower())
 check("release checklist license held for owner", "LICENSE" in _rel and "owner approval" in _rel and not os.path.exists(os.path.join(ROOT,"LICENSE")))
 check("README links adoption docs", all(x in README for x in ("PROVIDER-RECIPES.md","SECURITY.md","RELEASE-CHECKLIST.md")))
