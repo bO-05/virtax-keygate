@@ -130,6 +130,11 @@ with tempfile.TemporaryDirectory() as td:
           and "KEYGATE_OPERATOR_TOKEN=" in proc.stdout
           and "python3 scripts/operator_revoke.py allow <identity>" in proc.stdout,
           f"rc={proc.returncode} out={proc.stdout[-200:]} err={proc.stderr[:200]}")
+    out_s = proc.stdout
+    check("printed next steps in working order: rehearse, whoami, enroll, doctor",
+          -1 < out_s.find("fresh_boot_rehearsal.py") < out_s.find("keygate whoami")
+          < out_s.find("operator_revoke.py allow") < out_s.find("keygate doctor --wait"),
+          f"out={out_s[-400:]}")
     proc, text = render("--allowed-identity", "mch_abc123")
     check("fresh render pre-lists an identity",
           proc.returncode == 0 and 'allowed_identities = ["mch_abc123"]' in text,

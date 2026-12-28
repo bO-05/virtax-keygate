@@ -301,8 +301,11 @@ def main():
                   if a.budget_total_usd else "",
                   f"resets every {a.budget_window_seconds}s"
                   if a.budget_window_seconds else "") if x))
+    print("next, in order:\n"
+          "1. rehearse before any host sees it: "
+          f"python3 scripts/fresh_boot_rehearsal.py --cluster {out}")
     if not a.secret_store:
-        print("next: create a write-only secret store on the cluster, put "
+        print("2. create a write-only secret store on the cluster, put "
               "REAL_SECRET and KEYGATE_OPERATOR_TOKEN (16+ chars) in it, "
               "then add to the keygate host service"
               + (" (merge into the existing variables table, keep the "
@@ -314,24 +317,30 @@ def main():
               '{ store = "sto_...", name = "KEYGATE_OPERATOR_TOKEN" } }\n'
               "until then the gateway refuses to start (empty secret, "
               "fail-closed by design), it does not forward empty keys")
-    print("then: virtax-install up cluster.toml   (in the file's directory)\n"
+    else:
+        print("2. secret store already referenced in the file; make sure "
+              "REAL_SECRET and KEYGATE_OPERATOR_TOKEN (16+ chars) are in it")
+    print("3. virtax-install up cluster.toml   (in the file's directory), "
           "make a machine with --service " + a.guest_name +
-          " --egress eth0=none, and inside it: keygate doctor --wait")
+          " --egress eth0=none, and inside it: keygate whoami "
+          "(note the mch_... id; allowed: false is expected before step 4)")
     if a.open_registration:
-        print("registration is OPEN (you chose --open-registration): any "
+        print("4. registration is OPEN (you chose --open-registration): any "
               "machine that can reach the gateway may register and spend, "
               "bounded only by the caps. Re-render without the flag for "
               "deny-all + operator enrollment")
     elif a.allowed_identity:
-        print("registration allowlist pre-listed: "
+        print("4. registration allowlist pre-listed: "
               + ", ".join(a.allowed_identity)
               + ". Enroll each new machine/fork live from the host: "
               "KEYGATE_OPERATOR_TOKEN=<operator token> python3 scripts/operator_revoke.py allow <identity> (no restart)")
     else:
-        print("registration is deny-all by default: no machine can "
+        print("4. registration is deny-all by default: no machine can "
               "register or spend until you enroll it from the host with "
               "KEYGATE_OPERATOR_TOKEN=<operator token> python3 scripts/operator_revoke.py allow <identity> (the mch_... id from "
               "virtax / keygate whoami; same for every fork, no restart)")
+    print("5. inside the machine: keygate doctor --wait, then "
+          "keygate run -- <app> (only a dummy is inside)")
 
 
 if __name__ == "__main__":
