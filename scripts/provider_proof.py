@@ -27,7 +27,7 @@ Two modes:
       The dummy comes from the environment, never argv, and neither
       dummy nor real key is ever printed.
 """
-import argparse, contextlib, io, json, os, sys, tempfile, threading, time
+import argparse, contextlib, io, json, os, ssl, sys, tempfile, threading, time
 import urllib.error, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -246,6 +246,21 @@ def local_fake(json_path):
     return 0
 
 
+def gateway_ca():
+    """Same CA resolution as the CLI: $KEYGATE_CA, else ca.pem embedded
+    beside this script or the CLI. A TLS gateway + no CA pin is the
+    CERTIFICATE_VERIFY_FAILED that doctor-green apps died on live."""
+    ca = os.environ.get("KEYGATE_CA")
+    if ca:
+        return ca
+    here = os.path.dirname(os.path.abspath(__file__))
+    for cand in (os.path.join(here, "ca.pem"),
+                 os.path.join(here, "..", "src", "ca.pem")):
+        if os.path.isfile(cand) and os.path.getsize(cand):
+            return cand
+    return None
+
+
 def live(model, json_path, base, token_env):
     token = os.environ.get(token_env, "")
     if not token:
@@ -254,6 +269,12 @@ def live(model, json_path, base, token_env):
               f"--live --model {model}", file=sys.stderr)
         return 2
     beats = []
+    ca = gateway_ca()
+    if base is None:
+        base = os.environ.get("KEYGATE_URL") or (
+            "https://169.254.169.254" if ca else "http://169.254.169.254")
+    ctx = ssl.create_default_context(cafile=ca) if ca and \
+        base.startswith("https://") else None
 
     def post(path, payload):
         req = urllib.request.Request(base.rstrip("/") + path, method="POST")
@@ -262,9 +283,18 @@ def live(model, json_path, base, token_env):
         req.add_header("Accept", "text/event-stream")
         try:
             return urllib.request.urlopen(
-                req, data=json.dumps(payload).encode(), timeout=120)
+                req, data=json.dumps(payload).encode(), timeout=120,
+                context=ctx)
         except urllib.error.HTTPError as e:
             return e
+        except urllib.error.URLError as e:
+            hint = ("check KEYGATE_CA points at the gateway CA"
+                    if isinstance(e.reason, ssl.SSLError) else
+                    "is the gateway up and this machine enrolled? "
+                    "keygate doctor says which")
+            print(f"\u2717 cannot reach the gateway at {base}: {e.reason}; "
+                  f"{hint}", file=sys.stderr)
+            raise SystemExit(1)
 
     payload = {"model": model, "messages": PROMPT, "max_tokens": 16,
                "stream": True, "stream_options": {"include_usage": True}}
@@ -332,9 +362,10 @@ def main(argv=None):
     ap.add_argument("--live", action="store_true",
                     help="inside an enrolled machine: one real streaming call")
     ap.add_argument("--model", help="provider model id (required for --live)")
-    ap.add_argument("--base", default=os.environ.get(
-        "KEYGATE_URL", "http://169.254.169.254"),
-        help="gateway base URL (default $KEYGATE_URL or the link-local gateway)")
+    ap.add_argument("--base", default=None,
+        help="gateway base URL (default $KEYGATE_URL, else https "
+             "link-local gateway when a CA is pinned via $KEYGATE_CA "
+             "or embedded ca.pem, else http)")
     ap.add_argument("--token-env", default="KEYGATE_TOKEN",
                     help="env var holding the dummy (never argv)")
     ap.add_argument("--json", help="write the proof report JSON here")

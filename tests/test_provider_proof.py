@@ -109,4 +109,42 @@ with tempfile.TemporaryDirectory() as td:
 srv.shutdown()
 print("live mode Mistral-native shape (422 retry, list content) OK")
 
+# Live mode on a TLS gateway: guest service embeds a CA and the CLI
+# defaults to verified https; --live must honour KEYGATE_CA the same
+# way, or the one real-provider wake dies on CERTIFICATE_VERIFY_FAILED
+# while doctor is green. Stand-in is the Mistral shape over https.
+import shutil, ssl
+if shutil.which("openssl"):
+    MistralShape.seen = []
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), MistralShape)
+    with tempfile.TemporaryDirectory() as td:
+        cert, key = os.path.join(td, "cert.pem"), os.path.join(td, "key.pem")
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048",
+                        "-keyout", key, "-out", cert, "-days", "1", "-nodes",
+                        "-subj", "/CN=keygate",
+                        "-addext", "subjectAltName=IP:127.0.0.1"],
+                       check=True, capture_output=True)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(cert, key)
+        srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        p = run("--live", "--model", "mistral-small-latest",
+                "--base", f"https://127.0.0.1:{srv.server_port}",
+                env={"KEYGATE_TOKEN": "dmy_test_dummy", "KEYGATE_CA": cert})
+        assert p.returncode == 0, p.stdout + p.stderr
+        assert "Traceback" not in p.stderr, p.stderr
+    srv.shutdown()
+    print("live mode TLS gateway via KEYGATE_CA OK")
+else:
+    print("SKIP live TLS: openssl absent")
+
+# Unreachable gateway is a plain sentence, never a traceback: the
+# operator reading the proof output may be on a phone at 03:00.
+p = run("--live", "--model", "mistral-small-latest",
+        "--base", "http://127.0.0.1:9",
+        env={"KEYGATE_TOKEN": "dmy_test_dummy"})
+assert p.returncode == 1 and "Traceback" not in p.stderr, p.stdout + p.stderr
+assert "gateway" in (p.stdout + p.stderr).lower(), p.stdout + p.stderr
+print("live mode unreachable gateway plain error OK")
+
 print("ALL PROVIDER PROOF TESTS PASS")

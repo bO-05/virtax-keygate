@@ -227,7 +227,10 @@ Proven live 2026-12-26 with two echo upstreams; see README
 Local-fake proves the harness (deny-all enroll, streaming, fork
 copied-dummy denied, fork own dummy, revoke, dollar cap). Live
 streams one small real call and measures first-token time and usage;
-the fork/revoke/cap host steps are listed in its JSON report.
+the fork/revoke/cap host steps are listed in its JSON report. On a
+TLS gateway, `--live` honours `KEYGATE_CA` (or the embedded
+`ca.pem`) exactly like the CLI — no extra flag, and an unreachable
+gateway is a plain sentence with the doctor hint, not a traceback.
 
 ## What a recipe does not give you
 
