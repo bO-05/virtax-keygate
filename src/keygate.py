@@ -1329,7 +1329,8 @@ class Keygate:
             return err(code, message, hint, request_id=req_id, **extra)
         ident, src = self.identity(src_ip)
         # SDK auth styles: OpenAI Bearer, Anthropic x-api-key, Azure
-        # api-key. The dummy may arrive in any of them; the real secret
+        # api-key, Gemini x-goog-api-key. The dummy may arrive in any
+        # of them; the real secret
         # is injected back in the SAME style, so an SDK needs only a
         # base_url swap. Bearer wins if several are present.
         token = headers.get("authorization", "").removeprefix("Bearer ").strip()
@@ -1338,6 +1339,9 @@ class Keygate:
             token, auth_style = headers["x-api-key"].strip(), "x-api-key"
         if not token and headers.get("api-key", "").strip():
             token, auth_style = headers["api-key"].strip(), "api-key"
+        if not token and headers.get("x-goog-api-key", "").strip():
+            token = headers["x-goog-api-key"].strip()
+            auth_style = "x-goog-api-key"
         norm = normalize_path(raw_path)
         path, query = norm if norm else (raw_path.split("?")[0], "")
         KEYGATE_ROUTES = {"/keygate/register": "POST", "/keygate/whoami": "GET",
@@ -1659,7 +1663,8 @@ class Keygate:
         # Idempotency-Key, OpenAI-Organization, Accept, ...): stripping
         # them breaks real SDKs. Never forward credential or hop-by-hop
         # headers, a spoofed x-keygate-*, or anything carrying the dummy.
-        drop_req = {"authorization", "x-api-key", "api-key", "cookie",
+        drop_req = {"authorization", "x-api-key", "api-key",
+                    "x-goog-api-key", "cookie",
                     "host", "content-length", "connection",
                     "transfer-encoding", "accept-encoding", "expect"}
         fwd = {k: v for k, v in headers.items()

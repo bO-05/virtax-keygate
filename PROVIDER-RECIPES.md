@@ -108,6 +108,37 @@ errors are 422 (a rejected `stream_options` is retried without it,
 usage still arrives in the final chunk) and `delta.content` can be
 a list of text parts. Not yet run against the real Mistral API.
 
+## Gemini (x-goog-api-key)
+
+    python3 scripts/fresh_cluster.py --ssh op@myhost --at 10.0.0.5 \
+        --upstream https://generativelanguage.googleapis.com \
+        --allow POST:/v1beta/models/ \
+        --cost-per-call-usd 0.01 --budget-per-machine-usd 1 \
+        --budget-total-usd 5 --budget-window-seconds 86400 \
+        --out cluster.toml
+    keygate run --as GEMINI_API_KEY --base-as GEMINI_BASE_URL -- python app.py
+
+The native google-genai SDK sends the key in an `x-goog-api-key`
+header (checked 2026-12-28); the gateway accepts the dummy there
+and injects the real key in the same header. Two traps, both fail
+while `keygate doctor` is green: the SDK reads no base-URL env var,
+so pass it in code, and it reads `GOOGLE_API_KEY` before
+`GEMINI_API_KEY`, so a leftover `GOOGLE_API_KEY` silently replaces
+the dummy — unset it.
+
+    import os
+    from google import genai
+    from google.genai import types
+    client = genai.Client(
+        api_key=<redacted>["GEMINI_API_KEY"],
+        http_options=types.HttpOptions(
+            base_url=os.environ["GEMINI_BASE_URL"]))
+
+The allowlist prefix covers every model name under
+`/v1beta/models/`; narrow it to one model path if you want only
+that model reachable. Key-in-query-string (`?key=`) REST calls are
+not accepted — header only, so the dummy never lands in a URL.
+
 ## Several providers, one dummy
 
 Name each upstream in config (`upstreams`: name, URL, `secret_env`,

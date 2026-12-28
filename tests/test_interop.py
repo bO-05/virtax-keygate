@@ -47,7 +47,8 @@ up = ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
 threading.Thread(target=up.serve_forever, daemon=True).start()
 kg = Keygate({"upstream": f"http://127.0.0.1:{up.server_address[1]}",
               "allow": [{"method": "GET", "prefix": "/v1/"},
-                        {"method": "POST", "prefix": "/v1/"}]},
+                        {"method": "POST", "prefix": "/v1/"},
+                        {"method": "POST", "prefix": "/v1beta/"}]},
              "real-secret-xyz", worker_sock=None,
              audit_path="/tmp/kg-interop-audit.jsonl")
 gw = make_server(kg, "127.0.0.1", 0)
@@ -103,6 +104,16 @@ assert tok not in json.dumps(SEEN), SEEN
 st, _, out = call("GET", "/v1/charges", {"api-key": tok})
 assert st == 200, (st, out)
 assert SEEN.get("api-key") == "real-secret-xyz", SEEN
+
+# Gemini shape: native google-genai SDK sends the key in
+# x-goog-api-key (checked 2026-12-28). Dummy there must be accepted,
+# real secret injected in the same header, dummy never forwarded.
+st, _, out = call("POST", "/v1beta/models/gemini:generateContent",
+                  {"x-goog-api-key": tok,
+                   "Content-Type": "application/json"}, b"{}")
+assert st == 200, (st, out)
+assert SEEN.get("x-goog-api-key") == "real-secret-xyz", SEEN
+assert tok not in json.dumps(SEEN), SEEN
 
 # OpenAI shape still Bearer, organization header forwarded, spoofed
 # x-keygate-* and cookie stripped.

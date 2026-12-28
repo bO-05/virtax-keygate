@@ -219,7 +219,13 @@ def _read(name):
     f=os.path.join(ROOT,name)
     return open(f).read() if os.path.exists(f) else ""
 _rec=_read("PROVIDER-RECIPES.md"); _secmd=_read("SECURITY.md"); _rel=_read("RELEASE-CHECKLIST.md")
-check("provider recipes exist with 3 providers", all(x in _rec for x in ("api.openai.com","api.anthropic.com","api.mistral.ai")))
+check("provider recipes exist with 4 providers", all(x in _rec for x in ("api.openai.com","api.anthropic.com","api.mistral.ai","generativelanguage.googleapis.com")))
+# Gemini native SDK sends x-goog-api-key, reads no base-URL env, and
+# GOOGLE_API_KEY beats GEMINI_API_KEY (checked 2026-12-28). Recipe must
+# name the header + both traps; README style list must include it.
+check("gemini recipe x-goog-api-key + env traps",
+      "x-goog-api-key" in _rec and "GOOGLE_API_KEY" in _rec
+      and "x-goog-api-key" in README)
 check("recipes honest: not yet proven vs real provider", "not yet proven against a real provider" in _rec)
 check("recipes deny-all enroll + caps + streaming", all(x in _rec for x in ("operator_revoke.py allow","--budget-total-usd","stream")))
 # OpenAI SDK appends only /chat/completions to its base, so the recipe
