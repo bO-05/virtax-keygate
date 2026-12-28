@@ -239,5 +239,17 @@ _tpl=_read(".github/ISSUE_TEMPLATE/bug_report.yml")
 check("issue template asks request_id, never keys",
       "request_id" in _tpl and "never" in _tpl.lower() and "real key" in _tpl.lower())
 
+# Local submission draft (excluded from the public repo, so absent for a
+# stranger) must not contradict the proven README: fresh-host install is
+# live-proven 2026-12-28 with an echo upstream, no external operator and
+# no real-provider call yet. Guarded only when the draft is present.
+_sub=_read("SUBMISSION-DRAFT.md")
+_sub_flat=" ".join(_sub.split())
+check("submission draft fresh-host live, not local-only (when present)",
+      not _sub or ("proven live on a fresh host" in _sub_flat
+                   and "still local-only (the demo cluster predates it)" not in _sub_flat
+                   and "no external operator has installed it yet" in _sub_flat
+                   and "not a real provider" in _sub_flat))
+
 print(f"\n{'ALL PASS' if not fails else str(len(fails)) + ' FAILURES: ' + ', '.join(fails)}")
 sys.exit(1 if fails else 0)
