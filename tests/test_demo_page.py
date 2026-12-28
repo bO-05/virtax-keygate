@@ -67,6 +67,9 @@ check("page itself labelled as frames, not live data",
 check("TLS labelled live 2026-12-28, plain HTTP refused, not re-staged",
       "verified HTTPS" in page and "plain HTTP refused" in page
       and "live 2026-12-28" in page)
+check("fresh-host install labelled live 2026-12-28, echo limit kept",
+      "fresh host" in page and "deny-all" in page
+      and "echo upstream" in page)
 check("limits stated once (explicit proxy, no teams/federation)",
       "explicit proxy" in page and "federation" in page)
 
