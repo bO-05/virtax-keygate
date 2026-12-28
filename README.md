@@ -56,10 +56,10 @@ machine usually needs several APIs at once. The operator names each
 upstream in config (`upstreams`: name, URL, `secret_env` naming the env
 var the secret store fills, its own route allowlist; or the same JSON in
 `KEYGATE_UPSTREAMS`), and the machine picks by base-URL path —
-`OPENAI_BASE_URL=http://169.254.169.254/openai`,
+`OPENAI_BASE_URL=http://169.254.169.254/openai/v1` (`/v1`: SDK appends `/chat/completions`),
 `ANTHROPIC_BASE_URL=http://169.254.169.254/anthropic`, same dummy for
 both (`keygate run --upstream openai --as OPENAI_API_KEY
---base-as OPENAI_BASE_URL -- app`). The gateway strips the name, judges
+--base-as OPENAI_BASE_URL=/v1 -- app`). The gateway strips the name, judges
 that upstream's allowlist only, and injects only that upstream's secret;
 an unknown name is a structured 403 `unknown_upstream` listing the
 choices, `keygate doctor` names the upstreams, and an upstream echoing
@@ -126,8 +126,9 @@ only a dummy token and the gateway URL enter the machine.
     keygate doctor --wait     # ✓/✗ checks (--wait rides the boot race;
                               # --verbose expands the one-line limits)
     keygate run -- python app.py
-    keygate run --as OPENAI_API_KEY --base-as OPENAI_BASE_URL -- python app.py
+    keygate run --as OPENAI_API_KEY --base-as OPENAI_BASE_URL=/v1 -- python app.py
                               # SDK env names, dummy value, no code change
+                              # (=/v1: OpenAI SDK appends /chat/completions)
     # rarely: check | whoami | register | revoke | env
     # no guest service? sh scripts/install.sh  (~/.local/bin, no pip)
 

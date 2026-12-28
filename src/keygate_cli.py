@@ -6,9 +6,10 @@ routes only; forks/wakes get their own dummy automatically.
 
 Everyday (2 commands):
   keygate doctor [--wait] [--verbose]   ✓/✗ checks (--wait: boot race)
-  keygate run [--upstream NAME] [--as NAME] [--base-as NAME] -- <cmd...>
+  keygate run [--upstream NAME] [--as NAME] [--base-as NAME[/path]] -- <cmd...>
       dummy + gateway URL in env (SDK names via --as/--base-as;
-      --upstream NAME points the base URL at /NAME for multi-API gateways);
+      --base-as OPENAI_BASE_URL=/v1 adds the version path OpenAI's
+      SDK expects in its base; --upstream NAME = /NAME multi-API);
       auto-registers if token missing/revoked/inherited from a parent
 
 Rarely: whoami | check | register (rotates) | revoke | env
@@ -381,12 +382,27 @@ def main(argv):
             elif rest[0] == "--upstream" and len(rest) > 1:
                 upstream = rest[1]; rest = rest[2:]
             else:
-                say(f"✗ unknown run flag {rest[0]} (use --upstream NAME / --as NAME / --base-as NAME, then -- <cmd>)", file=sys.stderr); return 2
+                say(f"✗ unknown run flag {rest[0]} (use --upstream NAME / --as NAME / --base-as NAME[/path], then -- <cmd>)", file=sys.stderr); return 2
         if len(rest) < 2:
-            say("✗ usage: keygate run [--upstream NAME] [--as NAME] [--base-as NAME] -- <cmd...>", file=sys.stderr); return 2
+            say("✗ usage: keygate run [--upstream NAME] [--as NAME] [--base-as NAME[/path]] -- <cmd...>", file=sys.stderr); return 2
         if upstream is not None and not all(
                 c.islower() or c.isdigit() or c in "_-" for c in upstream):
             say(f"✗ --upstream {upstream!r} is not a plain name (doctor lists them)", file=sys.stderr); return 2
+        # --base-as NAME=/v1: some SDKs (OpenAI) expect the version path
+        # inside the base URL and append only /chat/completions, so a
+        # bare gateway base would miss a /v1/... allowlist on call one.
+        parsed_bases = []
+        for entry in base_names:
+            name, eq, suffix = entry.partition("=")
+            if not name.replace("_", "").isalnum() or name[0].isdigit():
+                say(f"✗ --base-as {entry!r}: want NAME or NAME=/path (e.g. OPENAI_BASE_URL=/v1)", file=sys.stderr); return 2
+            if eq:
+                suffix = suffix.rstrip("/")
+                if (not suffix.startswith("/") or ".." in suffix
+                        or any(c in suffix for c in " ?#:\\")
+                        or "//" in suffix):
+                    say(f"✗ --base-as {entry!r}: path must be plain like /v1 (no scheme, query, or ..)", file=sys.stderr); return 2
+            parsed_bases.append((name, suffix if eq else ""))
         tok = ensure_token()
         base = BASE + "/" + upstream if upstream else BASE
         env = {**os.environ, "KEYGATE_URL": BASE, "KEYGATE_TOKEN": tok}
@@ -401,7 +417,7 @@ def main(argv):
                 env.setdefault(n, _CA)
         if upstream: env["KEYGATE_UPSTREAM"] = upstream
         for n in as_names: env[n] = tok
-        for n in base_names: env[n] = base
+        for n, suffix in parsed_bases: env[n] = base + suffix
         try:
             return subprocess.run(rest[1:], env=env).returncode
         except FileNotFoundError:

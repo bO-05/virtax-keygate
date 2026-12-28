@@ -222,6 +222,9 @@ _rec=_read("PROVIDER-RECIPES.md"); _secmd=_read("SECURITY.md"); _rel=_read("RELE
 check("provider recipes exist with 3 providers", all(x in _rec for x in ("api.openai.com","api.anthropic.com","api.mistral.ai")))
 check("recipes honest: not yet proven vs real provider", "not yet proven against a real provider" in _rec)
 check("recipes deny-all enroll + caps + streaming", all(x in _rec for x in ("operator_revoke.py allow","--budget-total-usd","stream")))
+# OpenAI SDK appends only /chat/completions to its base, so the recipe
+# and quickstart must carry =/v1 or the first real call 403s.
+check("openai recipe base carries /v1", "--base-as OPENAI_BASE_URL=/v1" in _rec and "--base-as OPENAI_BASE_URL=/v1" in README)
 check("SECURITY.md private report, never public secret", "do not open a public issue" in _secmd.lower() and "real key" in _secmd.lower())
 check("release checklist license held for owner", "LICENSE" in _rel and "owner approval" in _rel and not os.path.exists(os.path.join(ROOT,"LICENSE")))
 check("README links adoption docs", all(x in README for x in ("PROVIDER-RECIPES.md","SECURITY.md","RELEASE-CHECKLIST.md")))

@@ -41,7 +41,14 @@ Treat the first run as a proof, with a capped key you can delete.
         --budget-total-usd 5 --budget-window-seconds 86400 \
         --out cluster.toml
     # inside the machine, after enroll:
-    keygate run --as OPENAI_API_KEY --base-as OPENAI_BASE_URL -- python app.py
+    keygate run --as OPENAI_API_KEY --base-as OPENAI_BASE_URL=/v1 -- python app.py
+
+The `=/v1` matters: the OpenAI SDK appends only `/chat/completions`
+to its base URL (its own default base ends `/v1`), so a bare gateway
+base would send `POST /chat/completions` into the `/v1/...` allowlist
+and the first call would 403 while `keygate doctor` is green.
+Anthropic and Mistral SDKs append `/v1/...` themselves, so their
+recipes below keep the bare base.
 
 Streaming chat (`stream: true`) passes through chunk by chunk;
 first token arrives before the upstream finishes (proven live

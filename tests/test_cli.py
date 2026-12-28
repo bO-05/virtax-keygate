@@ -101,4 +101,24 @@ open("/tmp/kg-cli-token", "w").write(out["dummy_token"])  # parent-bound dummy
 t0 = _time.time(); r = run("doctor", "--wait=10")
 assert r.returncode == 1 and _time.time() - t0 < 5 and "waiting" not in r.stderr \
     and "different machine" in r.stdout, (r.stdout, r.stderr)
+# SDK base-URL shape (real-user friction, 2026-12-28): the OpenAI SDK
+# appends /chat/completions to OPENAI_BASE_URL (its default base ends
+# /v1), so a bare gateway base sends POST /chat/completions into a
+# /v1/... allowlist and the first real call 403s while doctor is green.
+# --base-as NAME=/v1 must append the version path; bad suffixes refuse.
+try: os.unlink("/tmp/kg-cli-token")
+except FileNotFoundError: pass
+r = run("run", "--as", "OPENAI_API_KEY", "--base-as", "OPENAI_BASE_URL=/v1",
+        "--", sys.executable, "-c",
+        "import os;print(os.environ['OPENAI_BASE_URL'])")
+assert r.returncode == 0 and "http://127.0.0.1:18102/v1" in r.stdout, (r.stdout, r.stderr)
+r = run("run", "--upstream", "openai", "--base-as", "OPENAI_BASE_URL=/v1/",
+        "--", sys.executable, "-c",
+        "import os;print(os.environ['OPENAI_BASE_URL'])")
+assert r.returncode == 0 and "http://127.0.0.1:18102/openai/v1" in r.stdout, (r.stdout, r.stderr)
+for bad in ("OPENAI_BASE_URL=v1", "OPENAI_BASE_URL=/../etc",
+            "OPENAI_BASE_URL=https://evil.example", "OPENAI_BASE_URL=/v1?x=1",
+            "9BAD=/v1"):
+    r = run("run", "--base-as", bad, "--", sys.executable, "-c", "pass")
+    assert r.returncode == 2 and "--base-as" in r.stderr, (bad, r.returncode, r.stderr)
 print("CLI TESTS PASS")
