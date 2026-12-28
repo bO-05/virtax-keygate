@@ -56,6 +56,36 @@ Streaming chat (`stream: true`) passes through chunk by chunk;
 first token arrives before the upstream finishes (proven live
 against echo SSE 2026-12-27).
 
+### OpenAI-compatible with a path prefix (Groq, OpenRouter)
+
+Some OpenAI-compatible bases carry a path prefix before `/v1`:
+Groq is `https://api.groq.com/openai/v1`, OpenRouter is
+`https://openrouter.ai/api/v1` (provider docs checked 2026-12-28).
+Copying the OpenAI block with a host-only `--upstream` drops that
+prefix, so the first call 404s at the provider while
+`keygate doctor` is green. Put the prefix on `--upstream` (without
+the trailing `/v1`); the allowlist and the in-machine base stay
+exactly as above:
+
+    # Groq (OpenRouter: --upstream https://openrouter.ai/api)
+    python3 scripts/fresh_cluster.py --ssh op@myhost --at 10.0.0.5 \
+        --upstream https://api.groq.com/openai \
+        --allow POST:/v1/chat/completions \
+        --cost-per-call-usd 0.01 --budget-per-machine-usd 1 \
+        --budget-total-usd 5 --budget-window-seconds 86400 \
+        --out cluster.toml
+    # inside the machine, after enroll (env name = what your SDK reads:
+    # OPENAI_API_KEY for the OpenAI SDK, GROQ_API_KEY / OPENROUTER_API_KEY
+    # for the native SDKs):
+    keygate run --as OPENAI_API_KEY --base-as OPENAI_BASE_URL=/v1 -- python app.py
+
+The gateway joins upstream + path, so the provider sees
+`POST /openai/v1/chat/completions` (Groq) or
+`POST /api/v1/chat/completions` (OpenRouter) with the real key
+injected as Bearer; the dummy never leaves the machine. Proven in
+the local interop suite (`tests/test_interop.py`, prefix join),
+not yet against Groq/OpenRouter themselves.
+
 ## Anthropic (Bearer today, x-api-key legacy)
 
     python3 scripts/fresh_cluster.py --ssh op@myhost --at 10.0.0.5 \

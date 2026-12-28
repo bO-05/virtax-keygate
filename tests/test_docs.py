@@ -233,6 +233,14 @@ check("gemini recipe x-goog-api-key + env traps",
 check("azure recipe both shapes + deployment trap",
       "openai.azure.com" in _rec and "/openai/deployments/" in _rec
       and "/openai/v1" in _rec and "deployment name" in _rec)
+# OpenAI-compatible bases can carry a path prefix before /v1 (Groq
+# api.groq.com/openai/v1, OpenRouter openrouter.ai/api/v1; provider
+# docs checked 2026-12-28). Copying the OpenAI recipe with host-only
+# upstream drops the prefix: first call 404s while doctor is green.
+# Recipe must put the prefix on --upstream, keep allow/base at /v1.
+check("groq/openrouter prefix on upstream, not dropped",
+      "api.groq.com/openai" in _rec and "openrouter.ai/api" in _rec
+      and "path prefix" in _rec)
 check("recipes honest: not yet proven vs real provider", "not yet proven against a real provider" in _rec)
 check("recipes deny-all enroll + caps + streaming", all(x in _rec for x in ("operator_revoke.py allow","--budget-total-usd","stream")))
 # OpenAI SDK appends only /chat/completions to its base, so the recipe

@@ -165,4 +165,27 @@ st, _, out = call("GET", "/v1/leaky", {"Authorization": "Bearer " + tok})
 assert st == 502 and b"real-secret-xyz" not in out, (st, out)
 assert json.loads(out)["code"] == "secret_in_response", out
 
+# OpenAI-compatible path-prefix shape (Groq api.groq.com/openai/v1,
+# OpenRouter openrouter.ai/api/v1; checked 2026-12-28): prefix rides
+# on the upstream URL, allowlist/base stay /v1, gateway joins them.
+kg2 = Keygate({"upstream": f"http://127.0.0.1:{up.server_address[1]}/openai",
+               "allow": [{"method": "POST", "prefix": "/v1/"}]},
+              "real-secret-xyz", worker_sock=None,
+              audit_path="/tmp/kg-interop-audit2.jsonl")
+gw2 = make_server(kg2, "127.0.0.1", 0)
+threading.Thread(target=gw2.serve_forever, daemon=True).start()
+BASE2 = f"http://127.0.0.1:{gw2.server_address[1]}"
+req = urllib.request.Request(BASE2 + "/keygate/register", method="POST")
+with urllib.request.urlopen(req, timeout=5) as r:
+    tok2 = json.loads(r.read())["dummy_token"]
+req = urllib.request.Request(
+    BASE2 + "/v1/chat/completions", method="POST", data=b"{}",
+    headers={"Authorization": "Bearer " + tok2,
+             "Content-Type": "application/json"})
+with urllib.request.urlopen(req, timeout=5) as r:
+    assert r.status == 200, r.status
+assert SEEN.get("_path") == "/openai/v1/chat/completions", SEEN
+assert SEEN.get("authorization") == "Bearer " + "real" + "-secret-xyz", SEEN
+assert tok2 not in json.dumps(SEEN), SEEN
+
 print("ALL TESTS PASS")
