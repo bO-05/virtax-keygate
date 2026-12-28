@@ -254,5 +254,12 @@ check("submission draft fresh-host live, not local-only (when present)",
                    and "no external operator has installed it yet" in _sub_flat
                    and "not a real provider" in _sub_flat))
 
+
+# Proof index says "check it yourself" but never gave the command: a
+# stranger must be able to run the whole suite from the README alone.
+check("README proof index gives suite run command",
+      "python3 scripts/run_tests.py" in README
+      and "no network" in README.split("## Proof index",1)[1].split("## Layout",1)[0])
+
 print(f"\n{'ALL PASS' if not fails else str(len(fails)) + ' FAILURES: ' + ', '.join(fails)}")
 sys.exit(1 if fails else 0)

@@ -842,6 +842,14 @@ the ttfs machine on agent7: `keygate doctor` all good and
 `/v1/charges` 200 with the real secret received upstream, never returned.
 
 ## Proof index (claim → check it yourself)
+Run the whole local suite from a fresh clone, stdlib only, no account,
+no real keys, no network beyond localhost:
+
+    python3 scripts/run_tests.py            # all 38 suites (~36s here), exit 0 = pass
+    python3 scripts/run_tests.py fork       # or one area, by name substring
+
+Each row below names the suite behind the claim and whether it was also
+proven live on the native cluster.
 | claim | local test | live on native cluster (date in row) |
 |---|---|---|
 | fork copy of dummy fails, fork gets its own | `tests/test_keygate.py`, `tests/test_fork_wake.py` | yes: parent token 403 in fork, fork call 200 |
