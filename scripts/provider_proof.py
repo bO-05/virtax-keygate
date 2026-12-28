@@ -56,6 +56,9 @@ def parse_sse(raw):
             continue
         for choice in obj.get("choices") or []:
             piece = (choice.get("delta") or {}).get("content")
+            if isinstance(piece, list):  # Mistral-native text parts
+                piece = "".join(part.get("text", "") for part in piece
+                                if isinstance(part, dict))
             if piece:
                 content.append(piece)
         if isinstance(obj.get("usage"), dict):
@@ -267,7 +270,9 @@ def live(model, json_path, base, token_env):
                "stream": True, "stream_options": {"include_usage": True}}
     t0 = time.perf_counter()
     resp = post(CHAT, payload)
-    if getattr(resp, "code", 200) == 400:  # provider rejects usage option
+    if getattr(resp, "code", 200) in (400, 422):
+        # Provider rejects the usage option (OpenAI-style 400,
+        # Mistral-native validation 422); usage may still arrive.
         payload.pop("stream_options")
         resp = post(CHAT, payload)
     status = getattr(resp, "status", getattr(resp, "code", None))

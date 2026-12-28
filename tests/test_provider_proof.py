@@ -59,4 +59,54 @@ assert p.returncode == 2 and "KEYGATE_TOKEN" in (p.stdout + p.stderr), \
     p.stdout + p.stderr
 print("live mode plain refusals OK")
 
+
+# Live mode vs Mistral-native shape: validation error is 422 (not 400)
+# when stream_options is unsupported, delta.content can be a list of
+# text parts, usage arrives in the final chunk without stream_options.
+# A local stand-in gateway proves --live survives that shape; it is
+# still not a real provider call.
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+class MistralShape(BaseHTTPRequestHandler):
+    seen = []
+    def log_message(self, *a): pass
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        MistralShape.seen.append((self.path, body))
+        if self.path == "/v1/embeddings":
+            payload = b'{"code":"route_not_allowlisted"}'
+            self.send_response(403); self.send_header("Content-Length", str(len(payload)))
+            self.end_headers(); self.wfile.write(payload); return
+        if "stream_options" in body:
+            payload = b'{"detail":[{"msg":"extra fields not permitted"}]}'
+            self.send_response(422); self.send_header("Content-Length", str(len(payload)))
+            self.end_headers(); self.wfile.write(payload); return
+        chunks = [
+            {"choices": [{"delta": {"role": "assistant", "content": ""}}]},
+            {"choices": [{"delta": {"content": [{"type": "text", "text": "keygate proof ok"}]}}]},
+            {"choices": [{"delta": {"content": ""}, "finish_reason": "stop"}],
+             "usage": {"prompt_tokens": 9, "completion_tokens": 4, "total_tokens": 13}},
+        ]
+        raw = b"".join(b"data: " + json.dumps(c).encode() + b"\n\n" for c in chunks) + b"data: [DONE]\n\n"
+        self.send_response(200); self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers(); self.wfile.write(raw)
+
+srv = ThreadingHTTPServer(("127.0.0.1", 0), MistralShape)
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+with tempfile.TemporaryDirectory() as td:
+    out = os.path.join(td, "live.json")
+    p = run("--live", "--model", "mistral-small-latest",
+            "--base", f"http://127.0.0.1:{srv.server_port}", "--json", out,
+            env={"KEYGATE_TOKEN": "dmy_test_dummy"})
+    assert p.returncode == 0, p.stdout + p.stderr
+    rep = json.load(open(out))
+    assert rep["measurements"]["usage"] == {"prompt_tokens": 9,
+        "completion_tokens": 4, "total_tokens": 13}, rep
+    assert all(b["ok"] for b in rep["beats"]), rep
+    assert "dmy_test_dummy" not in (p.stdout + p.stderr + open(out).read())
+srv.shutdown()
+print("live mode Mistral-native shape (422 retry, list content) OK")
+
 print("ALL PROVIDER PROOF TESTS PASS")

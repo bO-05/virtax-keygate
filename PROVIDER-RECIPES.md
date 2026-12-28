@@ -61,7 +61,7 @@ The dummy may arrive as `x-api-key`; the real key is injected back
 in that same style, `anthropic-version` forwarded (proven live
 2026-12-26 against echo).
 
-## Mistral-style (Bearer, OpenAI-compatible)
+## Mistral (Bearer, native chat completions)
 
     python3 scripts/fresh_cluster.py --ssh op@myhost --at 10.0.0.5 \
         --upstream https://api.mistral.ai \
@@ -70,6 +70,14 @@ in that same style, `anthropic-version` forwarded (proven live
         --budget-total-usd 5 --budget-window-seconds 86400 \
         --out cluster.toml
     keygate run --as MISTRAL_API_KEY --base-as MISTRAL_BASE_URL -- python app.py
+
+Cheapest proof model: `mistral-small-latest` ($0.15 input / $0.60
+output per million tokens, Mistral pricing checked 2026-12-28; the
+proof prompt with `max_tokens: 16` costs a fraction of a cent).
+Mistral-native differences the harness already handles: validation
+errors are 422 (a rejected `stream_options` is retried without it,
+usage still arrives in the final chunk) and `delta.content` can be
+a list of text parts. Not yet run against the real Mistral API.
 
 ## Several providers, one dummy
 
