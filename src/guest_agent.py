@@ -5,10 +5,78 @@ Hook after-start-from-point / after-wake -> rotate: register fresh token
 (host-side binding already rejects the inherited parent token), rewrite file,
 regenerate /etc/machine-id if writable. before-capture -> no-op ack.
 Pure stdlib; runs from stock python image via command override."""
-import json, os, socket, ssl, sys, threading, urllib.request, uuid
+import glob, json, os, shlex, socket, ssl, sys, threading, urllib.request, uuid
 
-GATEWAY = os.environ.get("KEYGATE_URL", "http://169.254.169.254").rstrip("/")
+def _default_gateway():
+    if os.environ.get("KEYGATE_URL"):
+        return os.environ["KEYGATE_URL"]
+    # embedded CA present => gateway is TLS; plain default would fail
+    # every wake rotation silently (live finding 2026-12-26)
+    for cand in ("/usr/local/lib/keygate/ca.pem",
+                 os.path.expanduser("~/.local/lib/keygate/ca.pem"),
+                 "/tmp/keygate-lib/ca.pem"):
+        if os.path.isfile(cand) and os.path.getsize(cand):
+            return "https://169.254.169.254"
+    return "http://169.254.169.254"
+
+GATEWAY = _default_gateway().rstrip("/")
 TOKEN_FILE = "/tmp/keygate-token"
+
+def cli_source():
+    """Where keygate_cli.py sits beside this agent in the guest service
+    files. Env override first (tests, odd layouts), then beside __file__,
+    then any keygate guest service dir (versioned names included)."""
+    env = os.environ.get("KEYGATE_CLI_SOURCE")
+    if env and os.path.isfile(env):
+        return env
+    beside = os.path.join(os.path.dirname(os.path.abspath(__file__)), "keygate_cli.py")
+    if os.path.isfile(beside):
+        return beside
+    # scripts/make_guest_service.py writes agent+CLI to the first writable
+    # of these inside the machine (the agent itself runs from embedded code)
+    for cand in ("/usr/local/lib/keygate/keygate_cli.py",
+                 os.path.expanduser("~/.local/lib/keygate/keygate_cli.py"),
+                 "/tmp/keygate-lib/keygate_cli.py"):
+        if os.path.isfile(cand):
+            return cand
+    for hit in sorted(glob.glob("/virtax/services/keygate-agent*/keygate_cli.py")):
+        return hit
+    return None
+
+def install_cli():
+    """Put `keygate` on PATH inside the machine, using this service's own
+    Python, so a fresh machine needs no python3 in its image and nobody
+    hand-places files: `keygate doctor` just works. Idempotent, and a
+    failure here must never break token rotation, so it only logs."""
+    try:
+        src = cli_source()
+        if not src:
+            log("cli install skipped: keygate_cli.py not beside guest agent")
+            return None
+        install_dir = os.environ.get("KEYGATE_CLI_INSTALL_DIR", "/usr/local/bin")
+        if not os.environ.get("KEYGATE_CLI_INSTALL_DIR") and not os.access(
+                os.path.dirname(install_dir) or "/", os.W_OK):
+            install_dir = os.path.expanduser("~/.local/bin")
+        wrapper = ("#!/bin/sh\n# installed by keygate guest agent; "
+                   "real secret never enters this machine\n"
+                   f"exec {shlex.quote(sys.executable)} {shlex.quote(src)} \"$@\"\n")
+        dst = os.path.join(install_dir, "keygate")
+        try:
+            if open(dst).read() == wrapper:
+                return dst
+        except Exception:
+            pass
+        os.makedirs(install_dir, exist_ok=True)
+        tmp = dst + ".tmp"
+        with open(tmp, "w") as f:
+            f.write(wrapper)
+        os.chmod(tmp, 0o755)
+        os.replace(tmp, dst)
+        log(f"cli installed: {dst} -> {src}")
+        return dst
+    except Exception as e:
+        log(f"cli install failed (rotation unaffected): {e}")
+        return None
 
 def log(msg):
     print("keygate-agent " + msg, flush=True)
@@ -20,7 +88,33 @@ def log(msg):
         except Exception:
             pass
 
+_register_lock = threading.Lock()
+
+def write_token(tok):
+    """Atomic 0600 token write: tmp in same dir created 0600 (fchmod in
+    case it pre-existed wider), fsync, os.replace. A concurrent reader
+    sees the old token or the new one, never empty/partial, and the
+    bearer dummy is never world-readable during a chmod window."""
+    tmp = f"{TOKEN_FILE}.{os.getpid()}.{threading.get_ident()}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        os.write(fd, tok.encode())
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(tmp, TOKEN_FILE)
+
 def register(reason):
+    # Serialize rotations: two hook calls in parallel (wake + manual
+    # `vx machine call`) each register; gateway rotation revokes the
+    # earlier token, so if the earlier thread wrote its file last the
+    # machine would hold a revoked dummy. One at a time, file always
+    # ends with the last issued token.
+    with _register_lock:
+        return _register(reason)
+
+def _register(reason):
     # Retry: on wake/fork the gateway route may lag the hook by a moment.
     # Init waits 5s for a hook answer, so keep total well under that.
     import time
@@ -29,12 +123,18 @@ def register(reason):
         try:
             req = urllib.request.Request(GATEWAY + "/keygate/register", data=b"{}", method="POST",
                                          headers={"Content-Type": "application/json"})
-            ctx = ssl.create_default_context(cafile=os.environ["KEYGATE_CA"]) if os.environ.get("KEYGATE_CA") else None
+            ca = os.environ.get("KEYGATE_CA")
+            if not ca:  # CA embedded beside agent/CLI by make_guest_service --ca
+                for cand in (os.path.join(os.path.dirname(os.path.abspath(__file__)), "ca.pem"),
+                             "/usr/local/lib/keygate/ca.pem",
+                             os.path.expanduser("~/.local/lib/keygate/ca.pem"),
+                             "/tmp/keygate-lib/ca.pem"):
+                    if os.path.isfile(cand) and os.path.getsize(cand):
+                        ca = cand; break
+            ctx = ssl.create_default_context(cafile=ca) if ca else None
             with urllib.request.urlopen(req, timeout=1.2, context=ctx) as r:
                 out = json.load(r)
-            with open(TOKEN_FILE, "w") as f:
-                f.write(out["dummy_token"])
-            os.chmod(TOKEN_FILE, 0o600)  # dummy is still a bearer credential
+            write_token(out["dummy_token"])
             log(f"{reason}: identity={out.get('identity')} token rotated attempt={attempt}")
             return out
         except Exception as e:
@@ -107,6 +207,7 @@ def respond(conn, sid, path, payload):
     # inheriting it is still bound to the parent id and rejected host-side.
     # A manual `vx machine call` therefore doubles as a rotate operation.
     log(f"call path={path!r} payload_len={len(payload)}")
+    install_cli()  # fork/wake: make sure `keygate` is on PATH here too
     register(path.lower() if path else "call")
     if path != "Configure":
         regen_machine_id()
@@ -119,6 +220,7 @@ def respond(conn, sid, path, payload):
 def main():
     sock_path = sys.argv[-1]
     print(f"keygate-agent serving {sock_path}", flush=True)
+    install_cli()
     register("startup")
     if os.path.exists(sock_path):
         os.unlink(sock_path)

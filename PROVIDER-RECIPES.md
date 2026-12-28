@@ -1,0 +1,88 @@
+# Provider recipes — real APIs through Keygate
+
+Vault/Infisical/Doppler hand the real key to the machine; copy the
+machine, copy the key. Keygate keeps the real key on the host: the
+machine holds a dummy, the gateway checks who asks and injects the
+real key only into allowlisted calls. Below is the shortest path per
+provider. Every command here was render-checked 2026-12-28
+(`fresh_cluster.py` exits 0, deny-all registration in the file).
+
+Honest label: these recipes are **not yet proven against a real provider**.
+Streaming, fork-deny, revoke, and dollar caps are proven live against
+our echo upstream; the first real-provider call is still queued
+(owner creates one capped disposable key into the secret store).
+Treat the first run as a proof, with a capped key you can delete.
+
+## The shape, once
+
+1. Render (pick your provider block below), rehearse, secret store,
+   `virtax-install up` — README "Operator: fresh cluster" steps 1–4.
+   Put the provider key in the write-only store as `REAL_SECRET`;
+   never in `cluster.toml`, chat, or the machine.
+2. Machine with `--service keygate-agent1 --egress eth0=none`.
+   Inside: `keygate whoami` → `allowed: false` (deny-all default).
+3. Enroll from the host: `operator_revoke.py allow <mch_...>`
+   (same for every fork; a fork presenting the parent dummy gets
+   `403 token_bound_to_other_machine`, then enrolls for its own).
+4. Inside: `keygate doctor --wait`, then run your app with the dummy:
+   `keygate run --as <SDK_KEY_ENV> --base-as <SDK_BASE_ENV> -- <app>`.
+5. Stop spend any time: `operator_revoke.py revoke <mch_...>` from
+   the host, or let the dollar cap stop it. Caps below are flat
+   per-call estimates you set, not provider billing truth — set
+   `--cost-per-call-usd` near your real average call, keep
+   `--budget-total-usd` as the fork-proof ceiling.
+
+## OpenAI-style (Bearer)
+
+    python3 scripts/fresh_cluster.py --ssh op@myhost --at 10.0.0.5 \
+        --upstream https://api.openai.com \
+        --allow POST:/v1/chat/completions --allow POST:/v1/responses \
+        --cost-per-call-usd 0.01 --budget-per-machine-usd 1 \
+        --budget-total-usd 5 --budget-window-seconds 86400 \
+        --out cluster.toml
+    # inside the machine, after enroll:
+    keygate run --as OPENAI_API_KEY --base-as OPENAI_BASE_URL -- python app.py
+
+Streaming chat (`stream: true`) passes through chunk by chunk;
+first token arrives before the upstream finishes (proven live
+against echo SSE 2026-12-27).
+
+## Anthropic-style (x-api-key)
+
+    python3 scripts/fresh_cluster.py --ssh op@myhost --at 10.0.0.5 \
+        --upstream https://api.anthropic.com \
+        --allow POST:/v1/messages \
+        --cost-per-call-usd 0.01 --budget-per-machine-usd 1 \
+        --budget-total-usd 5 --budget-window-seconds 86400 \
+        --out cluster.toml
+    keygate run --as ANTHROPIC_API_KEY --base-as ANTHROPIC_BASE_URL -- python app.py
+
+The dummy may arrive as `x-api-key`; the real key is injected back
+in that same style, `anthropic-version` forwarded (proven live
+2026-12-26 against echo).
+
+## Mistral-style (Bearer, OpenAI-compatible)
+
+    python3 scripts/fresh_cluster.py --ssh op@myhost --at 10.0.0.5 \
+        --upstream https://api.mistral.ai \
+        --allow POST:/v1/chat/completions \
+        --cost-per-call-usd 0.01 --budget-per-machine-usd 1 \
+        --budget-total-usd 5 --budget-window-seconds 86400 \
+        --out cluster.toml
+    keygate run --as MISTRAL_API_KEY --base-as MISTRAL_BASE_URL -- python app.py
+
+## Several providers, one dummy
+
+Name each upstream in config (`upstreams`: name, URL, `secret_env`,
+own allowlist); the machine picks by base-URL path
+(`http://169.254.169.254/openai`, `.../anthropic`), same dummy.
+Proven live 2026-12-26 with two echo upstreams; see README
+"Many APIs, one dummy".
+
+## What a recipe does not give you
+
+No teams/RBAC, no HA/multi-node, no transparent interception
+(programs must use the gateway base URL; egress `none` makes it
+the only way out). A dummy inside its own machine can still spend
+on allowlisted routes within caps — Keygate protects key material,
+not key use. Full limits: README "Honest limits".

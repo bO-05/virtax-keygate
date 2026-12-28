@@ -1,4 +1,4 @@
-import urllib.request, urllib.error, json, os, ssl, sys
+import urllib.request, urllib.error, json, os, ssl
 BASE=os.environ.get('KEYGATE_URL','http://169.254.169.254')
 CTX=ssl.create_default_context(cafile=os.environ['KEYGATE_CA']) if os.environ.get('KEYGATE_CA') else None
 def call(method,path,token=None):

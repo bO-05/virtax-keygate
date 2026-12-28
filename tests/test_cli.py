@@ -36,5 +36,48 @@ tok = open("/tmp/kg-cli-token").read().strip()
 st, out = kg.handle("GET", "/admin/keys", {"authorization": "Bearer " + tok}, b"", "127.0.0.1")
 assert st == 403 and out["code"] == "route_not_allowlisted" and "GET /admin/keys" in out["error"] and out["hint"], out
 # revoke then check fails with hint
-r = run("revoke"); assert r.returncode == 0, r.stdout
+r = run("revoke"); assert r.returncode == 0, (r.stdout, r.stderr)
+# usability: version, typo suggestion, missing command is plain 127 not a traceback
+r = run("--version"); assert r.returncode == 0 and r.stdout.startswith("keygate "), r.stdout
+r = run("doctro"); assert r.returncode == 2 and "did you mean `keygate doctor`" in r.stderr, r.stderr
+r = run("run", "--", "keygate-no-such-command-xyz")
+assert r.returncode == 127 and "command not found" in r.stderr and "Traceback" not in r.stderr, (r.returncode, r.stderr)
+# install.sh: dry-run names destination, real install into a temp prefix runs
+root = os.path.join(os.path.dirname(__file__), "..")
+r = subprocess.run(["sh", os.path.join(root, "scripts", "install.sh"), "--dry-run", "/tmp/kg-prefix"],
+                   capture_output=True, text=True)
+assert r.returncode == 0 and "/tmp/kg-prefix/bin/keygate" in r.stdout, r.stdout
+r = subprocess.run(["sh", os.path.join(root, "scripts", "install.sh"), "/tmp/kg-prefix"],
+                   capture_output=True, text=True)
+assert r.returncode == 0 and os.access("/tmp/kg-prefix/bin/keygate", os.X_OK), (r.stdout, r.stderr)
+r = subprocess.run(["/tmp/kg-prefix/bin/keygate", "--version"], capture_output=True, text=True)
+assert r.returncode == 0 and r.stdout.startswith("keygate "), r.stdout
+# doctor --wait: boot race (no token yet / gateway down) waits, then reports;
+# permanent problems and bad flags fail fast
+import time as _time
+try: os.unlink("/tmp/kg-cli-token")
+except FileNotFoundError: pass
+t0 = _time.time(); r = run("doctor", "--wait=2")
+assert r.returncode == 1 and _time.time() - t0 >= 2 and "waiting" in r.stderr and "no saved dummy token" in r.stdout, (r.stdout, r.stderr)
+r = subprocess.run(CLI + ["doctor", "--wait=2"], env={**env, "KEYGATE_URL": "http://127.0.0.1:9"},
+                   capture_output=True, text=True)
+assert r.returncode == 1 and "cannot reach gateway" in r.stderr, (r.stdout, r.stderr)
+r = run("doctor", "--wait=soon"); assert r.returncode == 2 and "whole seconds" in r.stderr, r.stderr
+r = run("doctor", "--bogus"); assert r.returncode == 2 and "unknown doctor flag" in r.stderr, r.stderr
+# token back: --wait succeeds without burning the whole budget
+r = run("register"); assert r.returncode == 0, (r.stdout, r.stderr)
+t0 = _time.time(); r = run("doctor", "--wait=10")
+assert "dummy token" in r.stdout and "valid" in r.stdout and _time.time() - t0 < 5, (r.stdout, r.stderr)
+# cognitive load: help leads with 2 everyday commands, doctor default is
+# one limits line (<=5 lines total), --verbose expands the bounds
+r = run("--help")
+assert r.returncode == 0 and "Everyday (2 commands)" in r.stdout and "Rarely:" in r.stdout, r.stdout
+assert len(r.stdout.strip().splitlines()) <= 20, r.stdout
+r = run("doctor")
+assert "✓ limits:" in r.stdout and "size bounds" not in r.stdout, r.stdout
+assert len([l for l in r.stdout.strip().splitlines() if l]) <= 5, r.stdout
+r = run("doctor", "--verbose")
+assert "registration open but bounded" in r.stdout and "size bounds" in r.stdout, r.stdout
+r = run("doctor", "--wait=1", "--verbose")
+assert "size bounds" in r.stdout, (r.stdout, r.stderr)
 print("CLI TESTS PASS")

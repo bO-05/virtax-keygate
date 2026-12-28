@@ -42,6 +42,31 @@ assert "QUERYSECRET" not in open(AUDIT).read(), "query string leaked into audit"
 assert normalize_path("/v1/charges?x=1") == ("/v1/charges", "x=1")
 assert normalize_path("/v1/../admin") is None
 
+# 1b. Encoded traversal variants some upstreams decode differently than
+#     Python: overlong/invalid UTF-8 (%c0%ae is '.' to a lax decoder),
+#     double/triple-encoded dot segments (an upstream that decodes twice
+#     resolves them), and semicolon dot segments (..; is ../ to Java
+#     containers that strip matrix params). All refused before forwarding,
+#     never forwarded mangled for the upstream to reinterpret.
+for p in ["/v1/%c0%ae%c0%ae/admin", "/v1/%c0%afadmin",
+          "/v1/%e0%80%ae%e0%80%ae/admin", "/v1/%ff/admin",
+          "/v1/%252e%252e/admin", "/v1/%252e%252e%252fadmin",
+          "/v1/%252e/admin", "/v1/charges%252f..%252fadmin",
+          "/v1/%255c..%255cadmin", "/v1/%25252e%25252e/admin",
+          "/v1/..;/admin", "/v1/%2e%2e;/admin", "/v1/.;/charges"]:
+    st, out = kg.handle("GET", p, auth, b"", "10.64.0.1")
+    assert st == 403 and out["code"] == "invalid_path", (p, st, out)
+    assert normalize_path(p) is None, p
+# Legit encodings still pass, and what upstream sees is the judged route:
+# a literal %20 in a name, a UTF-8 segment, a matrix param on a real
+# segment, and legacy %uXXXX (forwarded as inert literal text, never '.').
+for p, seen in [("/v1/files/a%2520b", "/v1/files/a%2520b"),
+                ("/v1/caf%c3%a9", "/v1/caf%C3%A9"),
+                ("/v1/charges;v=2", "/v1/charges;v=2"),
+                ("/v1/%u002e%u002e/admin", "/v1/%25u002e%25u002e/admin")]:
+    st, out = kg.handle("GET", p, auth, b"", "10.64.0.1")
+    assert st == 200 and json.loads(out)["path"] == seen, (p, st, out)
+
 # 2. Prefix matches on segment boundaries: /v1 must not bless /v1evil.
 allow = [{"method": "GET", "prefix": "/v1"}]
 assert route_allowed(allow, "GET", "/v1") and route_allowed(allow, "GET", "/v1/x")
@@ -103,5 +128,27 @@ st, out = kg.handle("GET", "/keygate/whoami", {}, b"", "10.64.0.1")
 assert out["registration"] == "open" and out["allowed"] is True and out["identity_trusted"] is True, out
 st, out = kg2.handle("GET", "/keygate/whoami", {}, b"", "10.64.0.9")
 assert out["registration"] == "allowlist" and out["allowed"] is False, out
+
+# 9. Empty allowlist fails CLOSED: absent = open (stated), [] = deny all.
+#    Regression: `set(allowed) if allowed else None` turned an operator
+#    lockdown into open-any-machine registration.
+kg4 = make(allowed_identities=[])
+assert kg4.allowed_identities == set(), kg4.allowed_identities
+st, out = kg4.handle("POST", "/keygate/register", {}, b"", "10.64.0.1")
+assert st == 403 and out["code"] == "identity_not_allowed", out
+st, out = kg4.handle("GET", "/keygate/check", {"authorization": "Bearer " + tok}, b"", "10.64.0.1")
+assert out["valid"] is False and out["code"] == "identity_not_allowed", out
+st, out = kg4.handle("GET", "/v1/charges", auth, b"", "10.64.0.1")
+assert st == 403 and out["code"] == "identity_not_allowed", out
+st, out = kg4.handle("GET", "/keygate/whoami", {}, b"", "10.64.0.1")
+assert out["registration"] == "allowlist" and out["allowed"] is False, out
+# Env present but naming nobody refuses to start (never silently open).
+for val in ("", ",", " , ,"):
+    env = {**os.environ, "REAL_SECRET": "real-secret-xyz",
+           "KEYGATE_ALLOWED_IDENTITIES": val}
+    r = subprocess.run([sys.executable, os.path.join(os.path.dirname(__file__), "..", "src", "keygate.py"),
+                        "--listen=127.0.0.1", "--port=0"],
+                       env=env, capture_output=True, text=True, timeout=10)
+    assert r.returncode == 2 and "KEYGATE_ALLOWED_IDENTITIES is set" in r.stderr, (val, r.returncode, r.stderr)
 
 print("FIRST-PRINCIPLES TESTS PASS")
