@@ -183,43 +183,62 @@ TLS cert for the gateway (SAN must cover the link-local IP):
 `openssl req -x509 -newkey rsa:2048 -nodes -keyout key.pem -out cert.pem -days 365 -subj /CN=keygate -addext subjectAltName=IP:169.254.169.254`
 
 ## Operator: fresh cluster, start to first call
-You run the virtax host; machines never see the real key. Five steps,
-in order — each command prints the next one, so you never hunt this file:
+You run the virtax host; machines never see the real key. In order —
+this is the sequence proven live on a fresh host 2026-12-28 (below),
+including the traps a brand-new host actually has:
 
+0. Get the virtax tools first — a fresh host has neither. On Linux/macOS:
+   `curl -fsSL https://storage.googleapis.com/virtax-releases/install-virtax-install.sh | sh`
+   and `curl -fsSL https://storage.googleapis.com/virtax-releases/install-vx.sh | sh`.
 1. Render the cluster file (gateway + guest service embedded, secret
    references only, no values; registration deny-all and money caps are
-   flags on this same command):
+   flags on this same command), then rehearse it before any host sees
+   it (boots the exact embedded gateway locally, proves deny-all →
+   enroll → register → allowed 200 → off-list 403 → revoke):
 
        python3 scripts/fresh_cluster.py --ssh op@myhost --at 10.0.0.5 \
            --upstream https://api.example.com --allow GET:/v1/ \
-           --out cluster.toml
-
-2. Rehearse it before any host sees it (boots the exact embedded
-   gateway locally, proves deny-all → enroll → register → allowed 200 →
-   off-list 403 → revoke; measured 0.2s render + 0.9s rehearsal
-   2026-12-28):
-
+           --cost-per-call-usd 0.01 --budget-per-machine-usd 0.03 \
+           --budget-total-usd 0.10 --out cluster.toml
        python3 scripts/fresh_boot_rehearsal.py --cluster cluster.toml
 
-3. Create a write-only secret store on the cluster and put `REAL_SECRET`
-   (your real API key) and `KEYGATE_OPERATOR_TOKEN` (16+ chars, yours
-   alone) in it; add the `variables` block step 1 printed (or re-render
-   with `--secret-store sto_...`). Until then the gateway refuses to
-   start — fail-closed, never forwards an empty key.
-4. Bring the cluster up from the file's directory: `virtax-install up
-   cluster.toml`. Make a machine with the rendered guest service and no
-   egress (`--service keygate-agent1 --egress eth0=none`).
-5. Enroll that machine, then use it. Registration is deny-all by
-   default: inside the machine `keygate whoami` shows its `mch_...`
+2. Bring the cluster up: `virtax-install up cluster.toml`. Then create
+   the write-only secret store and put `REAL_SECRET` (your real API
+   key) and `KEYGATE_OPERATOR_TOKEN` (16+ chars, yours alone) in it —
+   the secret store exists only after the first `up`, because it is a
+   cluster resource; there is nowhere to put secrets before that.
+   Re-render with `--secret-store sto_...` and `virtax-install up`
+   again. Until the store is wired the gateway refuses to start —
+   fail-closed, never forwards an empty key.
+3. Create a machine network — the render creates no network, and a
+   subnet outside the cluster's machine address range is rejected, so
+   pick a range inside it. Then make a machine on that network with
+   the rendered guest service and no egress
+   (`--service keygate-agent1 --egress eth0=none`). Forking through
+   the SDK needs the network device named explicitly on the fork.
+4. Enroll that machine, then use it. Registration is deny-all by
+   default: inside the machine `keygate register` is refused
+   `identity_not_allowed` and `keygate whoami` shows its `mch_...`
    identity with `allowed: false`; from the host run
    `KEYGATE_OPERATOR_TOKEN=<operator token> python3 scripts/operator_revoke.py allow <identity>`
-   (same for every fork, no restart), then inside the machine `keygate doctor --wait` and
-   `keygate run -- <app>` reach the real API with only a dummy inside.
+   (same for every fork, no restart), then inside the machine plain
+   `keygate doctor` (all good) and `keygate run -- <app>` reach the
+   real API with only a dummy inside. On the fresh host
+   `keygate doctor --wait` hung for minutes while plain `doctor`
+   answered instantly — use plain `doctor` and retry.
 
-Honest label: this exact sequence is rehearsed locally end to end and
-every piece is proven live on the demo cluster, but it is
-not yet used for a live fresh cluster — the remaining gap is virtax host/installer
-behaviour on a brand-new host, nothing in the gateway. Detail and
+Honest label: proven live on a fresh host 2026-12-28 — isolated
+Frankfurt host (kernel 6.18.0-boxd6), public clone, render rc0,
+rehearsal rc0, first `up` 47s, store + re-render + second `up` 16s,
+parent register 403 `identity_not_allowed` → enroll → doctor all
+good → first call 200 (`real_secret_received=true`,
+`secret_value_returned=false`) → off-list 403; fork enrolled,
+parent dummy 403 `token_bound_to_other_machine`, fork's own dummy
+200; operator revoke → call and register 403 `identity_revoked`;
+dollar cap $0.01/call, $0.03/machine → 429 `budget_exceeded` before
+the upstream. Host destroyed after, demo cluster untouched. Limits:
+the upstream was our echo server, not a real provider, and we were
+the operator — no external user has installed this yet. Detail and
 upgrade/rollback: Operate section below.
 
 Adoption docs: PROVIDER-RECIPES.md (OpenAI/Anthropic/Mistral-style
@@ -794,19 +813,20 @@ stated in the file. Registration is deny-all in the render
 machine/fork with `operator_revoke.py allow <identity>` — open
 registration needs the explicit `--open-registration` flag. Local
 proof: `tests/test_fresh_cluster.py`, `tests/test_secure_defaults.py`,
-`tests/test_enrollment.py`; enrollment itself proven live 2026-12-28
-(allowlist mode on the demo cluster, restored after), but the rendered
-file is not yet used for a live fresh cluster — the demo cluster
-predates it.
+`tests/test_enrollment.py`; enrollment proven live 2026-12-28
+(allowlist mode on the demo cluster, restored after), and the rendered
+file itself proven live on a fresh host 2026-12-28 (isolated host,
+echo upstream, full deny-all → enroll → fork → revoke → dollar-cap
+sequence, host destroyed after; see Operator section above).
 Before a host ever sees the rendered file,
 `scripts/fresh_boot_rehearsal.py --cluster cluster.toml` boots the
 exact embedded gateway command locally with the file's own config and
 plain variables (secret-store references faked, upstream swapped for a
 local echo, both stated in its output) and proves register →
 allowlisted call 200 with the real secret seen upstream → off-list
-403 → operator revoke kills the machine. That narrows the remaining
-fresh-cluster gap to virtax host/installer behaviour only; WhoIs/fork
-proof stays with the live cluster, and the rehearsal says so.
+403 → operator revoke kills the machine. The rehearsal alone does not
+prove host/installer behaviour or WhoIs/fork binding — those were
+proven on the fresh host 2026-12-28, and the rehearsal says so.
 Proven live
 2026-12-26 on the native cluster: status (gateway in sync, five stale
 guests named), upgrade appending `keygate-agent7` with `--apply`,
@@ -840,7 +860,7 @@ the ttfs machine on agent7: `keygate doctor` all good and
 | encoded traversal paths refused, never forwarded mangled | `tests/test_first_principles.py` | yes: %2e%2e, double-encoded, ..; all 403 invalid_path in-machine, legit path 200, live 2026-12-27 |
 | streaming SSE pass-through, secret holdback | `tests/test_streaming.py` | yes: in-machine stream 2026-12-27, first token 0.02s / total 0.62s, chunked; split-secret holdback local-only |
 | operator revoke-one-machine kill switch | `tests/test_operator_revoke.py` | yes: revoke → doctor identity_revoked, unrevoke → re-register + doctor all-good, live 2026-12-27 |
-| fresh-cluster one-command assembly | `tests/test_fresh_cluster.py`, `tests/test_fresh_boot.py` (rendered file's embedded gateway boots + serves locally) | no: local only, demo cluster predates it |
+| fresh-cluster one-command assembly | `tests/test_fresh_cluster.py`, `tests/test_fresh_boot.py` (rendered file's embedded gateway boots + serves locally) | yes: fresh host 2026-12-28, isolated Frankfurt host from public clone, up 47s + store/re-render/up 16s, deny-all 403 → enroll → doctor all good → 200, fork parent-dummy 403, fork own 200, revoke 403 identity_revoked, cap 429 budget_exceeded; echo upstream, host destroyed after |
 | dollar caps forks cannot multiply, operator-only spend reset | `tests/test_dollar_caps.py` | yes: $0.01/call, $1/machine, $5 total, 86400s window in live whoami/doctor, reset-spend cleared live 2026-12-27; cap-exhaustion denial live 2026-12-27 (429 budget_exceeded at $1.00/machine, reset restored 200; rate-limited calls never charge, fixed live same day), flat per-call estimate |
 | secret rotation, no restart, dummies untouched | `tests/test_secret_rotation.py` | yes: rotated to a new demo value live 2026-12-27, charges 200 with same dummy, store updated after |
 | metrics export, operator-only Prometheus text | `tests/test_metrics.py` | yes: live scrape 2026-12-27 (spend/budget gauges, latency histogram); counters since start |

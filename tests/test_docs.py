@@ -203,8 +203,14 @@ check("operator fresh-cluster section before First principles",
 _sec = README[_op:_fp] if 0 < _op < _fp else ""
 for _s in ("fresh_cluster.py", "fresh_boot_rehearsal.py", "virtax-install up",
            "REAL_SECRET", "KEYGATE_OPERATOR_TOKEN", "operator_revoke.py allow",
-           "keygate doctor --wait", "not yet used for a live fresh cluster"):
+           "install-virtax-install.sh", "install-vx.sh",
+           "secret store exists only after the first",
+           "render creates no network",
+           "proven live on a fresh host 2026-12-28"):
     check(f"operator section names {_s}", _s in _sec)
+check("fresh-cluster no longer labelled not-yet-live",
+      "not yet used for a live fresh cluster" not in README
+      and "no: local only, demo cluster predates it" not in README)
 
 # Adoption packaging (queue 4, 2026-12-28): provider recipes, SECURITY,
 # release checklist must exist, stay honest (no real-provider claim yet),
