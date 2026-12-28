@@ -139,6 +139,46 @@ The allowlist prefix covers every model name under
 that model reachable. Key-in-query-string (`?key=`) REST calls are
 not accepted — header only, so the dummy never lands in a URL.
 
+## Azure OpenAI (v1 Bearer, or legacy api-key deployment path)
+
+Azure is not the generic OpenAI recipe with a different host
+(Microsoft Learn checked 2026-12-28): your resource name is in the
+upstream host, `model=` takes your **deployment name**, not the
+model name, and there are two client shapes. Pick one shape; the
+render below allowlists both so either client works.
+
+    python3 scripts/fresh_cluster.py --ssh op@myhost --at 10.0.0.5 \
+        --upstream https://YOUR-RESOURCE.openai.azure.com \
+        --allow POST:/openai/v1/chat/completions \
+        --allow POST:/openai/v1/responses \
+        --allow POST:/openai/deployments/ \
+        --cost-per-call-usd 0.01 --budget-per-machine-usd 1 \
+        --budget-total-usd 5 --budget-window-seconds 86400 \
+        --out cluster.toml
+
+Current shape (v1 API): plain `OpenAI()` client, no `api-version`.
+Inside the machine, after enroll:
+
+    keygate run --as OPENAI_API_KEY --base-as OPENAI_BASE_URL=/openai/v1 -- python app.py
+
+The `=/openai/v1` is the Azure twin of the OpenAI `=/v1` trap: the
+SDK appends only `/chat/completions`, so a bare or `/v1` base 403s
+against the `/openai/v1/...` allowlist while `doctor` is green.
+The dummy arrives as Bearer and the real key is injected as Bearer.
+
+Legacy shape: `AzureOpenAI(azure_endpoint=..., api_version=...)`
+posts `/openai/deployments/<deployment>/chat/completions` with an
+`api-version` query and the key in an `api-key` header. Point
+`azure_endpoint` at the gateway (`http://169.254.169.254`, or your
+`KEYGATE_URL`), pass the dummy as `api_key` — for example
+`keygate run --as AZURE_OPENAI_API_KEY -- python app.py` with the
+endpoint and version read from your own env in code. The gateway
+forwards path and query unchanged and injects the real key in
+`api-key`. Narrow `/openai/deployments/` to one deployment path if
+only that deployment should be reachable. Entra ID / managed
+identity token-provider auth is not a static key and does not go
+through Keygate; use a resource API key as `REAL_SECRET`.
+
 ## Several providers, one dummy
 
 Name each upstream in config (`upstreams`: name, URL, `secret_env`,

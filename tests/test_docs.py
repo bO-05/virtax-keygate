@@ -226,6 +226,13 @@ check("provider recipes exist with 4 providers", all(x in _rec for x in ("api.op
 check("gemini recipe x-goog-api-key + env traps",
       "x-goog-api-key" in _rec and "GOOGLE_API_KEY" in _rec
       and "x-goog-api-key" in README)
+# Azure has two shapes (Microsoft Learn checked 2026-12-28): legacy
+# AzureOpenAI deployment path + api-version query + api-key header, and
+# v1 OpenAI() client with base_url .../openai/v1/ and no api-version.
+# Neither fits the generic OpenAI recipe; both must be named.
+check("azure recipe both shapes + deployment trap",
+      "openai.azure.com" in _rec and "/openai/deployments/" in _rec
+      and "/openai/v1" in _rec and "deployment name" in _rec)
 check("recipes honest: not yet proven vs real provider", "not yet proven against a real provider" in _rec)
 check("recipes deny-all enroll + caps + streaming", all(x in _rec for x in ("operator_revoke.py allow","--budget-total-usd","stream")))
 # OpenAI SDK appends only /chat/completions to its base, so the recipe

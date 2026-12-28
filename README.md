@@ -248,7 +248,7 @@ the upstream was our echo server, not a real provider, and we were
 the operator — no external user has installed this yet. Detail and
 upgrade/rollback: Operate section below.
 
-Adoption docs: PROVIDER-RECIPES.md (OpenAI/Anthropic/Mistral/Gemini-style
+Adoption docs: PROVIDER-RECIPES.md (OpenAI/Anthropic/Mistral/Gemini/Azure-style
 setups, render-checked, not yet proven against a real provider),
 SECURITY.md (private reporting, operator duties), and
 RELEASE-CHECKLIST.md (what still blocks a stranger install,
@@ -866,7 +866,7 @@ proven live on the native cluster.
 | audit report who/what/denied-why | `tests/test_audit_report.py` | yes: real 310-record chain |
 | external audit anchor catches wholesale rewrite | `tests/test_audit_anchor.py` | yes: watch anchored live chain 39→48→74 records 2026-12-27, unchanged re-run no-op, anchor copied off host |
 | deploy status/upgrade/rollback | `tests/test_deploy.py` | yes: upgrade, rollback, re-upgrade |
-| SDK auth styles, secret-in-response block | `tests/test_interop.py` | yes: Bearer/x-api-key/api-key 200 live; x-goog-api-key (Gemini) local suite only, rides next deploy |
+| SDK auth styles, secret-in-response block | `tests/test_interop.py` | yes: Bearer/x-api-key/api-key 200 live; x-goog-api-key (Gemini) and Azure deployment/v1 paths local suite only, ride next deploy |
 | multi-secret/multi-upstream, one dummy | `tests/test_multi_upstream.py` | yes: demo-a/demo-b 200 own-secret, denials 403, legacy restored 200 |
 | bounded audit disk, malformed allowlist refuses start | `tests/test_cost.py` | yes: rotation forced live under a 2,000-byte cap, counter tracks current file |
 | readable CLI (plain words, phone width, ascii-safe) | `tests/test_accessibility.py` | yes: agent9 in-machine, plain words at 40 cols, ascii help |

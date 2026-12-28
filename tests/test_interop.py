@@ -19,6 +19,7 @@ class Upstream(BaseHTTPRequestHandler):
     def _go(self):
         SEEN.clear()
         SEEN.update({k.lower(): v for k, v in self.headers.items()})
+        SEEN["_path"] = self.path
         if self.path == "/v1/limited":
             body = b'{"error":"slow down"}'
             self.send_response(429)
@@ -48,7 +49,8 @@ threading.Thread(target=up.serve_forever, daemon=True).start()
 kg = Keygate({"upstream": f"http://127.0.0.1:{up.server_address[1]}",
               "allow": [{"method": "GET", "prefix": "/v1/"},
                         {"method": "POST", "prefix": "/v1/"},
-                        {"method": "POST", "prefix": "/v1beta/"}]},
+                        {"method": "POST", "prefix": "/v1beta/"},
+                        {"method": "POST", "prefix": "/openai/"}]},
              "real-secret-xyz", worker_sock=None,
              audit_path="/tmp/kg-interop-audit.jsonl")
 gw = make_server(kg, "127.0.0.1", 0)
@@ -100,10 +102,32 @@ assert "x-api-key" not in SEEN, SEEN
 assert SEEN.get("anthropic-version") == "2026-10-21", SEEN
 assert tok not in json.dumps(SEEN), SEEN
 
-# Azure shape: api-key header.
-st, _, out = call("GET", "/v1/charges", {"api-key": tok})
+# Azure legacy shape: AzureOpenAI client posts the deployment path
+# with an api-version query and api-key header (Microsoft Learn
+# checked 2026-12-28). Path+query must reach upstream unchanged,
+# real key injected in api-key, dummy never forwarded.
+st, _, out = call("POST",
+                  "/openai/deployments/chat-main/chat/completions"
+                  "?api-version=2024-10-21",
+                  {"api-key": tok, "Content-Type": "application/json"},
+                  b"{}")
 assert st == 200, (st, out)
+assert SEEN.get("_path") == ("/openai/deployments/chat-main/"
+                             "chat/completions?api-version=2024-10-21"), SEEN
 assert SEEN.get("api-key") == "real-secret-xyz", SEEN
+assert "authorization" not in SEEN, SEEN
+assert tok not in json.dumps(SEEN), SEEN
+
+# Azure v1 shape: plain OpenAI() client, base_url .../openai/v1/,
+# Bearer dummy, no api-version. Real key injected as Bearer.
+st, _, out = call("POST", "/openai/v1/chat/completions",
+                  {"Authorization": "Bearer " + tok,
+                   "Content-Type": "application/json"}, b"{}")
+assert st == 200, (st, out)
+assert SEEN.get("_path") == "/openai/v1/chat/completions", SEEN
+assert SEEN.get("authorization") == "Bearer " + "real" + "-secret-xyz", SEEN
+assert "api-key" not in SEEN, SEEN
+assert tok not in json.dumps(SEEN), SEEN
 
 # Gemini shape: native google-genai SDK sends the key in
 # x-goog-api-key (checked 2026-12-28). Dummy there must be accepted,
