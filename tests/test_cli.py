@@ -80,4 +80,25 @@ r = run("doctor", "--verbose")
 assert "registration open but bounded" in r.stdout and "size bounds" in r.stdout, r.stdout
 r = run("doctor", "--wait=1", "--verbose")
 assert "size bounds" in r.stdout, (r.stdout, r.stderr)
+# doctor --wait fails FAST on permanent problems (fresh-host live finding
+# 2026-12-28: hung >3min): deny-all not-enrolled and a parent-bound dummy
+# will not fix themselves by waiting, so no waiting loop, hint shown now
+kg2 = Keygate({"upstream": "http://127.0.0.1:18101", "allowed_identities": [],
+               "allow": [{"method": "GET", "prefix": "/v1/"}]},
+              "real-secret-xyz", audit_path="/tmp/kg-cli-audit2.jsonl")
+srv2 = make_server(kg2, "127.0.0.1", 18103)
+threading.Thread(target=srv2.serve_forever, daemon=True).start()
+try: os.unlink("/tmp/kg-cli-token")
+except FileNotFoundError: pass
+t0 = _time.time()
+r = subprocess.run(CLI + ["doctor", "--wait=10"],
+                   env={**env, "KEYGATE_URL": "http://127.0.0.1:18103"},
+                   capture_output=True, text=True)
+assert r.returncode == 1 and _time.time() - t0 < 5 and "waiting" not in r.stderr \
+    and "NOT on the operator allowlist" in r.stdout, (r.stdout, r.stderr)
+st, out = kg.handle("POST", "/keygate/register", {}, b"", "10.9.9.9")
+open("/tmp/kg-cli-token", "w").write(out["dummy_token"])  # parent-bound dummy
+t0 = _time.time(); r = run("doctor", "--wait=10")
+assert r.returncode == 1 and _time.time() - t0 < 5 and "waiting" not in r.stderr \
+    and "different machine" in r.stdout, (r.stdout, r.stderr)
 print("CLI TESTS PASS")

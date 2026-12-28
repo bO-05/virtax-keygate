@@ -225,7 +225,13 @@ including the traps a brand-new host actually has:
    `keygate doctor` (all good) and `keygate run -- <app>` reach the
    real API with only a dummy inside. On the fresh host
    `keygate doctor --wait` hung for minutes while plain `doctor`
-   answered instantly — use plain `doctor` and retry.
+   answered instantly: `--wait` treated permanent problems (not
+   enrolled, revoked, a fork's parent-bound dummy) as a boot race
+   and waited out its whole budget. Fixed in the CLI (permanent
+   problems fail fast with the enroll/register step; each call is
+   capped by the remaining wait budget), test-pinned; the fix rides
+   the next guest-service deploy, so until your guest service
+   carries it, plain `doctor` and retry is the safe path.
 
 Honest label: proven live on a fresh host 2026-12-28 — isolated
 Frankfurt host (kernel 6.18.0-boxd6), public clone, render rc0,

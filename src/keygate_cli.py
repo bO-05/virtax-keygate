@@ -35,6 +35,7 @@ BASE = os.environ.get("KEYGATE_URL",
 TOKEN_FILE = os.environ.get("KEYGATE_TOKEN_FILE", "/tmp/keygate-token")
 CTX = ssl.create_default_context(cafile=_CA) if _CA else None
 SOFT = False  # doctor --wait retries instead of exiting on unreachable
+WAIT_DEADLINE = None  # doctor --wait: cap each call by the remaining budget
 
 # --- accessible human output -------------------------------------------
 # Status is never symbol-only when the reader cannot see symbols:
@@ -101,7 +102,10 @@ def call(method, path, token=None):
         headers={"Content-Type": "application/json",
                  **({"Authorization": "Bearer " + token} if token else {})})
     try:
-        with urllib.request.urlopen(req, timeout=5, context=CTX) as r:
+        timeout = 5
+        if WAIT_DEADLINE is not None:
+            timeout = max(0.2, min(5, WAIT_DEADLINE - time.time()))
+        with urllib.request.urlopen(req, timeout=timeout, context=CTX) as r:
             return r.status, json.loads(r.read() or b"{}")
     except urllib.error.HTTPError as e:
         try:
@@ -209,6 +213,8 @@ def doctor_once(quiet=False, verbose=False):
            if u.get("name") and u.get("name") != "default"]
     scope = who.get("route_scope")
     routes = (", ".join(f"{s.get('method')} {s.get('prefix')}" for s in scope) or "no routes") if scope is not None else None
+    permanent = bool(who.get("revoked")) or (
+        who.get("registration") == "allowlist" and not who.get("allowed"))
     if who.get("revoked"):
         ok = False
         emit("✗ the operator revoked this machine → register/forward will 403 identity_revoked; ask the operator to unrevoke " + str(who.get("identity")))
@@ -257,8 +263,15 @@ def doctor_once(quiet=False, verbose=False):
             "missing from the chain (stderr has AUDIT-WRITE-FAILED lines)")
     tok = saved_token()
     if not tok:
-        ok, transient = False, True  # guest agent may still be registering
-        emit("✗ no saved dummy token → run: keygate register  (or just keygate run -- <cmd>, it auto-registers)")
+        ok = False
+        # Not enrolled/revoked: waiting cannot fix it and register would
+        # 403 — fail fast with the enroll step (fresh-host live finding
+        # 2026-12-28: doctor --wait hung instead of saying this).
+        transient = not permanent  # else guest agent may still be registering
+        emit("✗ no saved dummy token → " + (
+            "operator must enroll this machine first (above), then: keygate register"
+            if permanent else
+            "run: keygate register  (or just keygate run -- <cmd>, it auto-registers)"))
     else:
         st, out = call("GET", "/keygate/check", tok)
         if out.get("valid"):
@@ -270,7 +283,13 @@ def doctor_once(quiet=False, verbose=False):
                 left = f", expires in {h:.1f}h (keygate run re-registers automatically)"
             emit(f"✓ dummy token {tok[:8]}… valid for this machine{left} (real key is not on this machine)")
         else:
-            ok, transient = False, True
+            ok = False
+            # Permanent codes will not heal by waiting (not enrolled,
+            # revoked, parent-bound dummy): fail fast. Expired/rotated
+            # tokens stay transient — the guest agent re-registers.
+            transient = not permanent and out.get("code") not in (
+                "identity_not_allowed", "identity_revoked",
+                "identity_unverified", "token_bound_to_other_machine")
             emit(f"✗ dummy token {tok[:8]}… not valid here: {fmt_err(out)}")
     emit("doctor: " + ("all good" if ok else "problems above"))
     return ok, transient
@@ -281,12 +300,13 @@ def doctor(wait=0, verbose=False):
     has registered and put the CLI on PATH; polling doctor by hand (or in
     a script) is the TTFS rough edge. Wait out only boot-race failures
     (unreachable / no token yet); permanent problems fail fast."""
-    global SOFT
+    global SOFT, WAIT_DEADLINE
     if not wait:
         ok, _ = doctor_once(verbose=verbose)
         sys.exit(0 if ok else 1)
     SOFT = True
     t0 = time.time()
+    WAIT_DEADLINE = t0 + wait
     while True:
         ok, transient = doctor_once(quiet=True)
         if ok or not transient or time.time() - t0 >= wait:
@@ -294,6 +314,7 @@ def doctor(wait=0, verbose=False):
         say(f"keygate: waiting for gateway/token… {time.time() - t0:.0f}s", file=sys.stderr)
         time.sleep(1)
     SOFT = False
+    WAIT_DEADLINE = None
     ok, _ = doctor_once(verbose=verbose)
     if ok:
         say(f"doctor: ready in {time.time() - t0:.1f}s")
