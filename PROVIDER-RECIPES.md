@@ -7,11 +7,13 @@ real key only into allowlisted calls. Below is the shortest path per
 provider. Every command here was render-checked 2026-12-28
 (`fresh_cluster.py` exits 0, deny-all registration in the file).
 
-Honest label: these recipes are **not yet proven against a real provider**.
-Streaming, fork-deny, revoke, and dollar caps are proven live against
-our echo upstream; the first real-provider call is still queued
-(owner creates one capped disposable key into the secret store).
-Treat the first run as a proof, with a capped key you can delete.
+Honest label: the **Mistral recipe is proven live against the real
+provider** (2026-12-29, mistral-small-latest through a dummy-only
+machine: stream 200, fork parent-dummy 403, fork own dummy 200,
+revoke 403, dollar cap 429; see README proof index). The other
+recipes are render-checked only, not yet proven against a real
+provider. Treat a first run as a proof, with a capped key you can
+delete.
 
 ## The shape, once
 

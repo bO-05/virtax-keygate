@@ -255,7 +255,8 @@ the operator — no external user has installed this yet. Detail and
 upgrade/rollback: Operate section below.
 
 Adoption docs: PROVIDER-RECIPES.md (OpenAI/Groq/OpenRouter/Anthropic/Mistral/Gemini/Azure-style
-setups, render-checked, not yet proven against a real provider),
+setups; Mistral proven live against the real provider 2026-12-29,
+the rest render-checked only),
 SECURITY.md (private reporting, operator duties), and
 RELEASE-CHECKLIST.md (what still blocks a stranger install,
 including the LICENSE decision held for the owner).
@@ -892,7 +893,7 @@ proven live on the native cluster.
 | demo-day pre-flight one command, GO/NO-GO | `tests/test_demo_preflight.py` | yes: run live 2026-12-27 against the demo cluster after a box stop/start -- gateway memory had drifted from the file again, pre-flight rotated it back, GO, then doctor all-good and /v1/charges 200 real_secret_received=true secret_value_returned=false in the machine |
 | visual operator page (machine cards + revoke/reset buttons) | `tests/test_operator_page.py` | yes: rendered from live audit + revoke/unrevoke/reset button clicks 200 via page proxy 2026-12-27, page copied off host |
 | upstream down vs slow failure modes | `tests/test_failure_modes.py` | yes: 2026-12-28 in-machine slow echo (3s) + 1s timeout -> 504 `upstream_timeout`, fast route still 200; echo killed -> 502 `upstream_unreachable`; stalled error body (500 + partial body, then silence) + 1s timeout -> 504 `upstream_timeout`, fast route still 200; restored, doctor all-good + charges 200 |
-| real-provider proof harness, streaming chat sequence | `tests/test_provider_proof.py` | no: `--local-fake` proven vs fake OpenAI-style provider in the exact one-wake topology (demo upstream default + provider named second upstream: deny-all enroll, named stream TTFT/usage, bare demo path 200 with only the demo secret, fork copied-dummy 403, fork own dummy 200, revoke, dollar cap 429, off-list 403; rehearsed 2026-12-29, still not a real provider call); real-provider call still owed, owner capped key in secret store, then `keygate-provider-proof --live --cap-probe N` in-machine (bounded tiny calls prove the dollar cap stopping use as a JSON beat, not manual host repeats; `--cap-probe` preflights whoami cost/budget/spent and refuses before spending any provider call when the cap is unbounded, already spent, or cannot trip within N; honours `KEYGATE_CA`/embedded `ca.pem` like the CLI, so a TLS gateway does not kill the proof; local https stand-in suite-proven 2026-12-28; fork/revoke beats machine-checked via `--expect-denied token_bound_to_other_machine` / `--expect-denied identity_revoked` in-machine, exact 403 code required, zero provider spend on a pass, unexpected 200 fails as a spent real call; `--plan` sizes the cap variables with no network/token/spend so the cap trips inside `--cap-probe` and a shared total budget cannot silently block the fork beat, added 2026-12-29; `--verify` assembles the four one-wake JSON pieces into one verdict with no network/spend — every beat ok, denied beats zero-spend, same model/upstream, local-fake/plan pieces refused as not live, a duplicated piece (same file twice, a renamed copy, or the same JSON re-serialized) refused so one run cannot stand in for the fork beat, model-less or measurement-free live pieces refused (latency and cost must be recorded, not just claimed), secret-shaped strings refuse the packet — failing with each owed beat named, added 2026-12-29) |
+| real-provider proof harness, streaming chat sequence | `tests/test_provider_proof.py` | yes: live vs real Mistral 2026-12-29 (mistral-small-latest, dummy-only parent stream 200 TTFT 452ms total 494ms usage 23/5/28 est. $0.00000645, off-list 403, cap 429 after 4 probes; fork parent-dummy 403 token_bound_to_other_machine zero spend, fork own stream 200 TTFT 957ms, bare demo /v1/charges 200 demo secret only, revoke 403 identity_revoked; --verify COMPLETE over 4 JSON pieces; disposable key removed from store after, we as operator, no external operator yet); harness history: `--local-fake` proven vs fake OpenAI-style provider in the exact one-wake topology (demo upstream default + provider named second upstream: deny-all enroll, named stream TTFT/usage, bare demo path 200 with only the demo secret, fork copied-dummy 403, fork own dummy 200, revoke, dollar cap 429, off-list 403; rehearsed 2026-12-29 before the live run); live command was `keygate-provider-proof --live --cap-probe 8` in-machine (bounded tiny calls prove the dollar cap stopping use as a JSON beat, not manual host repeats; `--cap-probe` preflights whoami cost/budget/spent and refuses before spending any provider call when the cap is unbounded, already spent, or cannot trip within N; honours `KEYGATE_CA`/embedded `ca.pem` like the CLI, so a TLS gateway does not kill the proof; local https stand-in suite-proven 2026-12-28; fork/revoke beats machine-checked via `--expect-denied token_bound_to_other_machine` / `--expect-denied identity_revoked` in-machine, exact 403 code required, zero provider spend on a pass, unexpected 200 fails as a spent real call; `--plan` sizes the cap variables with no network/token/spend so the cap trips inside `--cap-probe` and a shared total budget cannot silently block the fork beat, added 2026-12-29; `--verify` assembles the four one-wake JSON pieces into one verdict with no network/spend — every beat ok, denied beats zero-spend, same model/upstream, local-fake/plan pieces refused as not live, a duplicated piece (same file twice, a renamed copy, or the same JSON re-serialized) refused so one run cannot stand in for the fork beat, model-less or measurement-free live pieces refused (latency and cost must be recorded, not just claimed), secret-shaped strings refuse the packet — failing with each owed beat named, added 2026-12-29) |
 | this README matches code/files | `tests/test_docs.py` | n/a (guards the labels above) |
 
 ## Layout
@@ -934,7 +935,11 @@ proven live on the native cluster.
   embedded `ca.pem`) and defaults to the https gateway URL. When the
   provider is a named second upstream, `--upstream <name>` sends the
   proof to `/<name>/v1/...` so the existing upstream stays untouched
-  (local stand-in suite-proven 2026-12-29; not a real provider call).
+  (proven live against real Mistral 2026-12-29: parent stream
+  TTFT 452ms/total 494ms, usage 23/5/28, estimated cost
+  $0.00000645, off-list 403, dollar cap 429 after 4 probes; fork
+  parent-dummy 403, fork own stream 200 TTFT 957ms, bare demo
+  charges 200, revoke 403; `--verify` verdict COMPLETE).
   Every live failure still writes the JSON report — rejected or
   unreachable call, gateway that accepts then hangs, connection
   dropped mid-reply, missing dummy, bad arguments, scheme-less
@@ -1035,7 +1040,14 @@ that proof is the demo itself. Local proof:
 `tests/test_demo_rehearsal.py`.
 
 Demo-day pre-flight, off camera, measured live 2026-12-27: the demo
-echo upstream dies when the box stops, so a cold start answers 502
+echo upstream dies when the box stops, so a cold start answers 502.
+One more measured trap (2026-12-29): after `virtax-install up`, the
+host-service state directory can come back owned by root, so the
+gateway user cannot create its tmp state file and every
+state-saving call fails; if register/charges answer 500
+`gateway_internal_error`, chown the state directory to the gateway
+user on the host and retry. Preflight GO alone does not catch it —
+the in-machine doctor + charges below do.
 until it is restarted from the host's demo-secret file; and after a
 restart the gateway's in-memory secret can disagree with that file
 (401), because editing the secret store and re-running

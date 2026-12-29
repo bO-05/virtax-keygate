@@ -1,18 +1,23 @@
 # Release checklist — what stands between this repo and a stranger
 
-Status 2026-12-28: proven live on our own native virtax cluster
-(demo path) and on an isolated fresh host from the public clone,
+Status 2026-12-29: proven live on our own native virtax cluster
+(demo path, plus a real Mistral provider proof) and on an isolated
+fresh host from the public clone,
 not yet installed by any external user, no release, no LICENSE.
 Nothing here is published without owner approval.
 
 ## Blockers, in order
 
-- [ ] Real-provider proof: one streaming call to a real API through
-      a dummy-only machine (fork parent-dummy denied, fork own
-      dummy allowed, revoke + dollar cap stop it). Needs owner to
-      create one capped disposable key into the secret store.
-      Recipes ready: PROVIDER-RECIPES.md; harness ready:
-      `scripts/provider_proof.py --live`.
+- [x] Real-provider proof: done live 2026-12-29 — Mistral
+      mistral-small-latest streamed through a dummy-only machine
+      (TTFT 452ms, estimated cost $0.00000645/call), off-list 403,
+      dollar cap 429, fork parent-dummy 403
+      token_bound_to_other_machine, fork own dummy stream 200,
+      bare demo path 200, revoke 403 identity_revoked; --verify
+      verdict COMPLETE over the four JSON pieces. Disposable key
+      removed from the secret store after; owner deletes it in the
+      provider console. We were the operator, so this is not
+      external-user evidence yet.
 - [x] Stranger fresh-install proof: done live on a fresh host
       2026-12-28 — isolated Frankfurt host, public clone, README
       operator sequence only: deny-all 403 → enroll → doctor all

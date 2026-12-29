@@ -242,7 +242,7 @@ check("azure recipe both shapes + deployment trap",
 check("groq/openrouter prefix on upstream, not dropped",
       "api.groq.com/openai" in _rec and "openrouter.ai/api" in _rec
       and "path prefix" in _rec)
-check("recipes honest: not yet proven vs real provider", "not yet proven against a real provider" in _rec)
+check("recipes honest: Mistral proven live, others not yet", "Mistral recipe is proven live against the real" in _rec and "not yet proven against a real" in _rec)
 check("recipes deny-all enroll + caps + streaming", all(x in _rec for x in ("operator_revoke.py allow","--budget-total-usd","stream")))
 # OpenAI SDK appends only /chat/completions to its base, so the recipe
 # and quickstart must carry =/v1 or the first real call 403s.
@@ -278,15 +278,17 @@ check("issue template asks request_id, never keys",
 
 # Local submission draft (excluded from the public repo, so absent for a
 # stranger) must not contradict the proven README: fresh-host install is
-# live-proven 2026-12-28 with an echo upstream, no external operator and
-# no real-provider call yet. Guarded only when the draft is present.
+# live-proven 2026-12-28 with an echo upstream, real-provider Mistral
+# proof live 2026-12-29, still no external operator. Guarded only when
+# the draft is present.
 _sub=_read("SUBMISSION-DRAFT.md")
 _sub_flat=" ".join(_sub.split())
 check("submission draft fresh-host live, not local-only (when present)",
       not _sub or ("proven live on a fresh host" in _sub_flat
                    and "still local-only (the demo cluster predates it)" not in _sub_flat
-                   and "no external operator has installed it yet" in _sub_flat
-                   and "not a real provider" in _sub_flat))
+                   and "external operator has installed it yet" in _sub_flat
+                   and "real Mistral" in _sub_flat
+                   and "no real-provider call has been made yet" not in _sub_flat))
 
 
 # Proof index says "check it yourself" but never gave the command: a
@@ -297,14 +299,16 @@ check("README proof index gives suite run command",
 
 # Demo storyboard (local only, guarded when present): the 2:55 closing
 # row must match the demo close frame -- fresh-host install proven live
-# 2026-12-28 (echo upstream, not re-staged on camera) -- or the spoken
+# 2026-12-28 (echo upstream, not re-staged on camera) plus the real
+# Mistral proof 2026-12-29 -- or the spoken
 # closing undersells/mismatches the frame Gilang films on 30 Dec.
 _story=_read("DEMO-STORYBOARD.md")
 _story_flat=" ".join(_story.split())
 check("storyboard closing matches close frame (when present)",
       not _story or ("fresh host" in _story_flat
                      and "not re-staged" in _story_flat
-                     and "echo upstream" in _story_flat))
+                     and "echo upstream" in _story_flat
+                     and "Mistral" in _story_flat))
 
 # Generated filming artifacts (rehearsal operator page, demo frames)
 # land in the repo root by default; they must be gitignored or a

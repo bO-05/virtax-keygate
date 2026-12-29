@@ -70,6 +70,9 @@ check("TLS labelled live 2026-12-28, plain HTTP refused, not re-staged",
 check("fresh-host install labelled live 2026-12-28, echo limit kept",
       "fresh host" in page and "deny-all" in page
       and "echo upstream" in page)
+check("real-provider Mistral proof labelled live 2026-12-29",
+      "real provider" in page and "Mistral" in page
+      and "2026-12-29" in page and "not a real provider yet" not in page)
 check("limits stated once (explicit proxy, no teams/federation)",
       "explicit proxy" in page and "federation" in page)
 
