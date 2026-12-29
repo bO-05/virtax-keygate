@@ -549,4 +549,42 @@ for who, why in (
 srv.shutdown()
 print("live cap-probe preflight refuses before spending OK")
 
+# Fork/revoke beats machine-checked (--expect-denied CODE): exact 403
+# code passes with zero provider claim; wrong code and unexpected 200
+# fail, and the 200 case honestly records a spent real call.
+class DenyGateway(BaseHTTPRequestHandler):
+    mode = "deny"
+    def log_message(self, *a): pass
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        if DenyGateway.mode == "deny":
+            payload, status = b'{"code":"token_bound_to_other_machine"}', 403
+        elif DenyGateway.mode == "wrong":
+            payload, status = b'{"code":"identity_not_allowed"}', 403
+        else:
+            payload, status = b'{"choices":[]}', 200
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers(); self.wfile.write(payload)
+
+srv = ThreadingHTTPServer(("127.0.0.1", 0), DenyGateway)
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+base = f"http://127.0.0.1:{srv.server_port}"
+for mode, rc, live_flag in (("deny", 0, False), ("wrong", 1, False),
+                            ("allow", 1, True)):
+    DenyGateway.mode = mode
+    with tempfile.TemporaryDirectory() as td:
+        out = os.path.join(td, "fork-denied.json")
+        p = run("--live", "--model", "mistral-small-latest",
+                "--upstream", "mistral", "--base", base,
+                "--expect-denied", "token_bound_to_other_machine",
+                "--json", out, env={"KEYGATE_TOKEN": "dmy_test_dummy"})
+        assert p.returncode == rc, (mode, p.stdout + p.stderr)
+        rep = json.load(open(out))
+        assert rep["live_provider"] is live_flag, (mode, rep)
+        assert rep["beats"][0]["ok"] is (rc == 0), (mode, rep)
+        assert "dmy_test_dummy" not in open(out).read(), mode
+srv.shutdown()
+print("live expect-denied fork/revoke beats OK")
+
 print("ALL PROVIDER PROOF TESTS PASS")

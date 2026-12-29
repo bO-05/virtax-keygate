@@ -27,7 +27,13 @@ Two modes:
       when the provider sends it, probes an off-list route, with
       --cap-probe N also proves the dollar cap stopping use (bounded
       tiny calls until the gateway 429), and prints the exact
-      host-side fork/revoke steps still owed.
+      host-side fork/revoke steps still owed. Those beats are also
+      machine-checked, not eyeballed: inside the fork,
+      --expect-denied token_bound_to_other_machine (parent dummy) and
+      after operator revoke --expect-denied identity_revoked (fork
+      dummy) each make one tiny call that must be denied 403 with
+      exactly that code before upstream (zero provider spend on a
+      pass; an unexpected 200 fails loudly as a spent real call).
       The dummy comes from the environment, never argv, and neither
       dummy nor real key is ever printed.
 """
@@ -347,6 +353,103 @@ def refusal(json_path, model, upstream, price_in, price_out, beat, msg):
     return 2
 
 
+def expect_denied(model, json_path, base, token_env, upstream, code):
+    """Fork/revoke beats as machine-checked JSON, not eyeballed curl.
+
+    Inside the fork (parent dummy in env) or after operator revoke
+    (fork dummy in env): one tiny chat call must be denied by the
+    gateway with exactly `code` before any upstream call, so a pass
+    spends zero provider money and proves the guard, not the
+    provider. An unexpected 200 means the guard failed AND a real
+    provider call was spent; the JSON says both plainly."""
+    token = os.environ.get(token_env, "")
+    if not token:
+        return refusal(json_path, model, upstream, None, None,
+                       "dummy_present",
+                       f"no dummy in ${token_env}: run inside the "
+                       f"machine via keygate run --as {token_env} -- "
+                       f"keygate-provider-proof --live "
+                       f"--model {model} --expect-denied {code}")
+    ca = gateway_ca()
+    if base is None:
+        base = os.environ.get("KEYGATE_URL") or (
+            "https://169.254.169.254" if ca else "http://169.254.169.254")
+    if not base.startswith(("http://", "https://")):
+        return refusal(json_path, model, upstream, None, None,
+                       "gateway_base",
+                       f"gateway base {base!r} has no http:// or "
+                       f"https:// scheme: set KEYGATE_URL or --base "
+                       f"to the full gateway URL")
+    ctx = ssl.create_default_context(cafile=ca) if ca and \
+        base.startswith("https://") else None
+    path = (f"/{upstream}" if upstream else "") + CHAT
+    req = urllib.request.Request(base.rstrip("/") + path, method="POST")
+    req.add_header("Authorization", "Bearer " + token)
+    req.add_header("Content-Type", "application/json")
+    payload = {"model": model, "messages": PROMPT, "stream": False,
+               "max_tokens": 1}
+    status, got, excerpt = None, None, ""
+    try:
+        resp = urllib.request.urlopen(
+            req, data=json.dumps(payload).encode(), timeout=120,
+            context=ctx)
+        status, raw = resp.status, resp.read()
+    except urllib.error.HTTPError as e:
+        status, raw = e.code, e.read()
+    except (urllib.error.URLError, OSError,
+            http.client.HTTPException) as e:
+        msg = f"cannot reach the gateway at {base}: {e}".replace(
+            token, "<dummy>")
+        print(f"✗ {msg}", file=sys.stderr)
+        if json_path:
+            with open(json_path, "w") as f:
+                json.dump({"mode": "live", "live_provider": False,
+                           "provider_reached": "not_reached",
+                           "error_code": None, "model": model,
+                           "upstream": upstream,
+                           "beats": [{"beat": f"expect_denied_{code}",
+                                      "ok": False, "detail": msg}],
+                           "measurements": {"estimated_cost_usd": None},
+                           "error_status": None,
+                           "error_excerpt": msg}, f, indent=2)
+        return 1
+    try:
+        body = json.loads(raw or b"{}")
+        got = body.get("code") if isinstance(body, dict) else None
+    except ValueError:
+        body = {}
+    excerpt = raw.decode("utf-8", "replace")[:300].replace(
+        token, "<dummy>")
+    ok = status == 403 and got == code
+    if ok:
+        detail = (f"gateway denied before upstream: 403 {code}; "
+                  f"zero provider spend on this beat")
+        reached = "not_reached"
+    elif status == 200:
+        detail = (f"GUARD FAILED: call allowed (200) where 403 {code} "
+                  f"was required; a real provider call was spent")
+        reached = "answered"
+    else:
+        detail = (f"expected 403 {code}, got {status} "
+                  f"{got or excerpt[:120]}")
+        reached = "unknown"
+    beat = {"beat": f"expect_denied_{code}", "ok": ok,
+            "detail": detail, "status": status, "code": got}
+    print(f"{'✓' if ok else '✗'} {beat['beat']}: {detail}")
+    if json_path:
+        with open(json_path, "w") as f:
+            json.dump({"mode": "live",
+                       "live_provider": reached == "answered",
+                       "provider_reached": reached,
+                       "error_code": got, "model": model,
+                       "upstream": upstream, "beats": [beat],
+                       "measurements": {"estimated_cost_usd": None},
+                       "error_status": None if ok else status,
+                       "error_excerpt": None if ok else excerpt},
+                      f, indent=2)
+    return 0 if ok else 1
+
+
 def live(model, json_path, base, token_env, upstream=None,
          price_in=None, price_out=None, cap_probe=0):
     token = os.environ.get(token_env, "")
@@ -645,10 +748,17 @@ def live(model, json_path, base, token_env, upstream=None,
                                  f"probe bound")})
         print(f"{'✓' if tripped else '✗'} dollar_cap_429: "
               f"{beats[-1]['detail']}")
-    owed = ["fork the machine; fork presenting this dummy must get "
-            "403 token_bound_to_other_machine",
-            "enroll fork from host; fork own dummy streams 200",
-            "operator revoke fork; fork call denied"]
+    up = f" --upstream {upstream}" if upstream else ""
+    owed = ["fork the machine; inside fork with the parent dummy: "
+            f"keygate-provider-proof --live --model {model}{up} "
+            "--expect-denied token_bound_to_other_machine "
+            "--json fork-denied.json (must pass, zero provider spend)",
+            "enroll fork from host; fork own dummy streams 200 "
+            "(same --live command inside the fork)",
+            "operator revoke fork; inside fork with fork dummy: "
+            f"keygate-provider-proof --live --model {model}{up} "
+            "--expect-denied identity_revoked "
+            "--json revoke-denied.json"]
     if not (cap_info and cap_info["tripped"]):
         owed.append("dollar cap: repeat until 429 budget_exceeded")
     owed.append("delete the disposable provider key; restore demo "
@@ -701,6 +811,10 @@ def main(argv=None):
         help="also prove the dollar cap in-machine: up to N tiny "
              "calls until the gateway 429 budget_exceeded (0=off, "
              "max 50; each probe is a real provider call)")
+    ap.add_argument("--expect-denied", default=None, metavar="CODE",
+        help="with --live: one tiny call must be denied 403 with "
+             "exactly this gateway code (fork parent-dummy / revoke "
+             "beats); a pass spends zero provider money")
     ap.add_argument("--json", help="write the proof report JSON here")
     a = ap.parse_args(argv)
     if a.live:
@@ -730,6 +844,20 @@ def main(argv=None):
                            "--price-output-per-mtok go together, both "
                            ">= 0 (one price alone would understate "
                            "the proof cost)")
+        if a.expect_denied is not None and (
+                not re.fullmatch(r"[a-z][a-z0-9_]*", a.expect_denied)
+                or a.cap_probe):
+            return refusal(a.json, a.model, a.upstream,
+                           a.price_input_per_mtok,
+                           a.price_output_per_mtok, "arguments",
+                           "--expect-denied takes one plain gateway "
+                           "code (e.g. token_bound_to_other_machine, "
+                           "identity_revoked) and cannot combine "
+                           "with --cap-probe")
+        if a.expect_denied:
+            return expect_denied(a.model, a.json, a.base,
+                                 a.token_env, a.upstream,
+                                 a.expect_denied)
         if not 0 <= a.cap_probe <= 50:
             return refusal(a.json, a.model, a.upstream,
                            a.price_input_per_mtok,
