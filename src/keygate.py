@@ -1966,8 +1966,29 @@ def make_server(kg, listen, port, tls_context=None):
                 return
             body = self.rfile.read(n)
             kg._resp.headers = {}
-            status, out = kg.handle(method, self.path,
-                {k.lower(): v for k, v in self.headers.items()}, body, self.client_address[0])
+            try:
+                status, out = kg.handle(method, self.path,
+                    {k.lower(): v for k, v in self.headers.items()}, body, self.client_address[0])
+            except Exception as e:
+                # Live 2026-12-29: state dir owned by root, gateway
+                # user could not create the tmp state file, and every
+                # state-saving call (register, charge, revoke,
+                # reset-spend) dropped the connection with a handler
+                # traceback. A gateway fault must still answer with
+                # the structured error contract, audited, naming the
+                # likely operator fix. Error type only: exception
+                # text can carry paths/values.
+                try:
+                    kg.audit(event="gateway_error", method=method,
+                             path=self.path.split("?")[0],
+                             error=type(e).__name__)
+                except Exception:
+                    pass
+                self._send_err(500, "gateway_internal_error",
+                    "the gateway hit an internal error handling this call",
+                    "operator: check the gateway log and that the state and audit paths are writable by the gateway user (KEYGATE_STATE / KEYGATE_AUDIT); the call did not reach the upstream")
+                self.close_connection = True
+                return
             streaming = isinstance(out, _Stream)
             data = b"" if streaming else \
                 out if isinstance(out, bytes) else json.dumps(out).encode()

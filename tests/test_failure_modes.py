@@ -140,5 +140,39 @@ assert st == 504 and out["code"] == "upstream_timeout", (st, out)
 _echo2.shutdown(); del os.environ["ECHO_STALL_SECONDS"]
 print("echo /v1/stall via gateway -> 504 upstream_timeout OK")
 
+# 8. State-save failure (live 2026-12-29: host-service state dir owned
+#    by root, gateway user could not create the tmp state file):
+#    register dropped the connection with a handler traceback instead
+#    of a structured error. Now: 500 gateway_internal_error, plain
+#    hint naming state/audit writability, audited, no secret.
+import urllib.request as _ur2, urllib.error as _ue2
+from keygate import make_server as _ms
+_ro = os.path.join(TMP, "ro-state"); os.makedirs(_ro); os.chmod(_ro, 0o555)
+try:
+    _kg = Keygate({"upstream": SLOW,
+                   "allow": [{"method": "GET", "prefix": "/v1/"}],
+                   "state_path": os.path.join(_ro, "state.json")},
+                  SECRET, audit_path=os.path.join(TMP, f"a{time.time_ns()}.jsonl"))
+    def _boom():
+        raise PermissionError(13, "Permission denied", _kg.state_path + ".tmp")
+    _kg._save_state = _boom  # root ignores chmod; live dir was root-owned
+    _srv = _ms(_kg, "127.0.0.1", 0)
+    threading.Thread(target=_srv.serve_forever, daemon=True).start()
+    _req = _ur2.Request(f"http://127.0.0.1:{_srv.server_address[1]}/keygate/register",
+                        data=b"{}", method="POST")
+    try:
+        _ur2.urlopen(_req, timeout=5); raise AssertionError("register should 500")
+    except _ue2.HTTPError as _e:
+        _out = json.loads(_e.read())
+        assert _e.code == 500 and _out["code"] == "gateway_internal_error", (_e.code, _out)
+        assert "state" in _out["hint"] and SECRET not in json.dumps(_out), _out
+        assert _e.headers.get("X-Keygate-Request-Id") == _out["request_id"], _out
+    _srv.shutdown()
+    _recs = [json.loads(l) for l in open(_kg.audit_path)]
+    assert any(r.get("event") == "gateway_error" for r in _recs), _recs
+    print("state-save failure -> 500 gateway_internal_error, audited OK")
+finally:
+    os.chmod(_ro, 0o755)
+
 slow.shutdown()
 print("ALL PASS test_failure_modes")
