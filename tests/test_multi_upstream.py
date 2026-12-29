@@ -220,3 +220,58 @@ for bad, typo, likely in [
 print("unknown config key refusal OK")
 
 print("test_multi_upstream OK")
+
+# Adding a second upstream to an EXISTING cluster (queue-1 one-wake,
+# 2026-12-29): until now the operator hand-wrote KEYGATE_UPSTREAMS JSON
+# inside cluster.toml variables on filming eve -- one typo and the
+# gateway refuses to start or bare demo paths die. scripts/add_upstream.py
+# renders the exact variables additions (existing upstream marked
+# default, new secret only as a store reference) and validates them by
+# constructing the real gateway config with fake secrets in a scrubbed
+# subprocess, so no real secret is read or printed.
+import subprocess
+ROOT = os.path.join(os.path.dirname(__file__), "..")
+def add_up(*extra):
+    return subprocess.run(
+        [sys.executable, os.path.join(ROOT, "scripts", "add_upstream.py"),
+         "--existing-upstream", "http://127.0.0.1:18080",
+         "--existing-allow", "GET:/v1/charges",
+         "--existing-allow", "POST:/v1/charges",
+         "--name", "mistral", "--upstream", "https://api.mistral.ai",
+         "--secret-env", "PROVIDER_SECRET",
+         "--allow", "POST:/v1/chat/completions", *extra],
+        capture_output=True, text=True)
+p = add_up("--secret-store", "sto_test123")
+assert p.returncode == 0, (p.returncode, p.stdout, p.stderr)
+line = next(l for l in p.stdout.splitlines()
+            if l.startswith("KEYGATE_UPSTREAMS = "))
+entries = json.loads(json.loads(line.split(" = ", 1)[1]))
+assert [e["name"] for e in entries] == ["demo", "mistral"], entries
+assert entries[0]["default"] is True
+assert entries[0]["secret_env"] == "REAL_SECRET"
+assert entries[0]["allow"] == [{"method": "GET", "prefix": "/v1/charges"},
+                               {"method": "POST", "prefix": "/v1/charges"}]
+assert entries[1] == {"name": "mistral",
+                      "upstream": "https://api.mistral.ai",
+                      "secret_env": "PROVIDER_SECRET",
+                      "allow": [{"method": "POST",
+                                 "prefix": "/v1/chat/completions"}]}, entries
+assert 'PROVIDER_SECRET = { store = "sto_test123", ' \
+       'name = "PROVIDER_SECRET" }' in p.stdout, p.stdout
+assert "validated" in p.stdout and "rollback" in p.stdout.lower()
+assert "fake" not in p.stdout.lower().split("validated")[0], p.stdout
+p = add_up()
+assert p.returncode == 0 and "sto_" in p.stdout, (p.stdout, p.stderr)
+for extra, why in [
+        (["--secret-env", "REAL_SECRET"], "same secret env both upstreams"),
+        (["--secret-env", "KEYGATE_OPERATOR_TOKEN"], "operator token secret"),
+        (["--name", "keygate"], "reserved name"),
+        (["--name", "demo"], "duplicate name"),
+        (["--upstream", "http://api.mistral.ai"], "plain http public"),
+        (["--allow", "chat"], "malformed allow"),
+        (["--secret-store", "not-a-store"], "bad store id"),
+        (["--upstream", "https://user:pass@api.mistral.ai"], "userinfo")]:
+    # later flags win in argparse, so these override the good defaults
+    p = add_up(*extra)
+    assert p.returncode != 0, (why, p.stdout, p.stderr)
+print("add_upstream renderer OK")

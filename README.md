@@ -873,7 +873,7 @@ proven live on the native cluster.
 | external audit anchor catches wholesale rewrite | `tests/test_audit_anchor.py` | yes: watch anchored live chain 39→48→74 records 2026-12-27, unchanged re-run no-op, anchor copied off host |
 | deploy status/upgrade/rollback | `tests/test_deploy.py` | yes: upgrade, rollback, re-upgrade |
 | SDK auth styles, secret-in-response block | `tests/test_interop.py` | yes: Bearer/x-api-key/api-key 200 live; x-goog-api-key (Gemini), Azure deployment/v1 paths and Groq/OpenRouter upstream-prefix join local suite only, ride next deploy |
-| multi-secret/multi-upstream, one dummy | `tests/test_multi_upstream.py` | yes: demo-a/demo-b 200 own-secret, denials 403, legacy restored 200 |
+| multi-secret/multi-upstream, one dummy | `tests/test_multi_upstream.py` | yes: demo-a/demo-b 200 own-secret, denials 403, legacy restored 200; adding a second upstream to an existing cluster rendered + gateway-validated by `scripts/add_upstream.py` locally 2026-12-29 (demo default preserved, store refs only, dangerous shapes refused; not yet run on the live cluster) |
 | bounded audit disk, malformed allowlist refuses start | `tests/test_cost.py` | yes: rotation forced live under a 2,000-byte cap, counter tracks current file |
 | readable CLI (plain words, phone width, ascii-safe) | `tests/test_accessibility.py` | yes: agent9 in-machine, plain words at 40 cols, ascii help |
 | encoded secret echo blocked, not just exact | `tests/test_trust.py` | gateway deployed live, doctor + `/v1/charges` 200 regression 2026-12-27; encoded-echo block itself local-only |
@@ -953,6 +953,12 @@ proven live on the native cluster.
 - `scripts/fresh_boot_rehearsal.py` — boots a rendered cluster.toml's
   embedded gateway locally (store refs faked, upstream echo) and
   proves it serves before a host sees the file.
+- `scripts/add_upstream.py` — renders the validated variables
+  additions that add a second upstream to an existing cluster
+  (existing upstream marked default so bare paths keep working, new
+  secret only as a store reference; validated against the real
+  gateway config with fake secrets in a scrubbed subprocess, no real
+  secret read; same-secret-env and operator-token shapes refused).
 - `scripts/deploy.py` — status/upgrade/rollback for an existing
   cluster.toml (dry-run, backup, atomic write, `--apply` runs
   `virtax-install up`).
