@@ -60,12 +60,18 @@ var the secret store fills, its own route allowlist; or the same JSON in
 `ANTHROPIC_BASE_URL=http://169.254.169.254/anthropic`, same dummy for
 both (`keygate run --upstream openai --as OPENAI_API_KEY
 --base-as OPENAI_BASE_URL=/v1 -- app`). The gateway strips the name, judges
-that upstream's allowlist only, and injects only that upstream's secret;
-an unknown name is a structured 403 `unknown_upstream` listing the
+that upstream's allowlist only, and injects only that upstream's secret. Mark one `"default": true` and bare paths (`/v1/...`) keep routing to it, so adding a second upstream breaks no existing base URL (named wins; two defaults refuse to start).
+Without one, an unknown name is a structured 403 `unknown_upstream` listing the
 choices, `keygate doctor` names the upstreams, and an upstream echoing
 *another* upstream's secret back is blocked like its own. Secret values
 never sit in the config file, and a missing/empty `secret_env`, a
-duplicate name, or an empty `upstreams` list refuses to start. Local
+duplicate name, or an empty `upstreams` list refuses to start. An
+unknown config or upstream key also refuses to start, naming the typo
+and the likely key — a misspelled `"default"` or budget key must never
+silently leave a guard off. An upstream secret that is the operator
+token itself also refuses to start (and a rotation onto it is refused):
+the kill switch must never be injected to a provider because
+`secret_env` pointed at the wrong store entry. Local
 proof: `tests/test_multi_upstream.py` (two upstreams, per-upstream
 allowlist, cross-secret echo blocked, legacy single-secret unchanged).
 Proven live 2026-12-26 on the native cluster: two named upstreams
@@ -886,7 +892,7 @@ proven live on the native cluster.
 | demo-day pre-flight one command, GO/NO-GO | `tests/test_demo_preflight.py` | yes: run live 2026-12-27 against the demo cluster after a box stop/start -- gateway memory had drifted from the file again, pre-flight rotated it back, GO, then doctor all-good and /v1/charges 200 real_secret_received=true secret_value_returned=false in the machine |
 | visual operator page (machine cards + revoke/reset buttons) | `tests/test_operator_page.py` | yes: rendered from live audit + revoke/unrevoke/reset button clicks 200 via page proxy 2026-12-27, page copied off host |
 | upstream down vs slow failure modes | `tests/test_failure_modes.py` | yes: 2026-12-28 in-machine slow echo (3s) + 1s timeout -> 504 `upstream_timeout`, fast route still 200; echo killed -> 502 `upstream_unreachable`; stalled error body (500 + partial body, then silence) + 1s timeout -> 504 `upstream_timeout`, fast route still 200; restored, doctor all-good + charges 200 |
-| real-provider proof harness, streaming chat sequence | `tests/test_provider_proof.py` | no: `--local-fake` proven vs fake OpenAI-style provider (deny-all enroll, stream TTFT/usage, fork copied-dummy 403, fork own dummy 200, revoke, dollar cap 429, off-list 403); real-provider call still owed, owner capped key in secret store, then `scripts/provider_proof.py --live` in-machine (honours `KEYGATE_CA`/embedded `ca.pem` like the CLI, so a TLS gateway does not kill the proof; local https stand-in suite-proven 2026-12-28) |
+| real-provider proof harness, streaming chat sequence | `tests/test_provider_proof.py` | no: `--local-fake` proven vs fake OpenAI-style provider in the exact one-wake topology (demo upstream default + provider named second upstream: deny-all enroll, named stream TTFT/usage, bare demo path 200 with only the demo secret, fork copied-dummy 403, fork own dummy 200, revoke, dollar cap 429, off-list 403; rehearsed 2026-12-29, still not a real provider call); real-provider call still owed, owner capped key in secret store, then `keygate-provider-proof --live --cap-probe N` in-machine (bounded tiny calls prove the dollar cap stopping use as a JSON beat, not manual host repeats; honours `KEYGATE_CA`/embedded `ca.pem` like the CLI, so a TLS gateway does not kill the proof; local https stand-in suite-proven 2026-12-28) |
 | this README matches code/files | `tests/test_docs.py` | n/a (guards the labels above) |
 
 ## Layout
@@ -918,12 +924,26 @@ proven live on the native cluster.
   the rehearsal's own audit; labelled local, not live proof).
 - `scripts/provider_proof.py` — real-provider proof harness:
   `--local-fake` runs the full sequence vs a fake OpenAI-style
-  provider; `--live --model <id>` inside an enrolled machine streams
+  provider in the one-wake topology (demo default + named provider
+  upstream, bare demo path proven alongside); `--live --model <id>` inside an enrolled machine streams
   one real chat call with the dummy (env, never argv), measures
-  first-token/total time and usage, probes an off-list route. On a
+  first-token/total time and usage (with `--price-input-per-mtok`
+  + `--price-output-per-mtok`, also the estimated provider cost),
+  probes an off-list route. On a
   TLS gateway it pins the same CA as the CLI (`KEYGATE_CA` or the
-  embedded `ca.pem`) and defaults to the https gateway URL.
-- `scripts/install.sh` — installs the CLI as `keygate` (`--dry-run`,
+  embedded `ca.pem`) and defaults to the https gateway URL. When the
+  provider is a named second upstream, `--upstream <name>` sends the
+  proof to `/<name>/v1/...` so the existing upstream stays untouched
+  (local stand-in suite-proven 2026-12-29; not a real provider call).
+  Every live failure still writes the JSON report — rejected or
+  unreachable call, gateway that accepts then hangs, connection
+  dropped mid-reply, missing dummy, bad arguments, scheme-less
+  gateway base (dummy redacted; nothing reached reports
+  `live_provider: false`, and a gateway denial before the provider
+  reports `provider_reached: gateway_denied`, never a live claim)
+  — so one run leaves evidence either way.
+- `scripts/install.sh` — installs the CLI as `keygate` and the proof
+  harness as `keygate-provider-proof` (`--dry-run`,
   optional PREFIX; upgrade = run it again).
 - `scripts/make_guest_service.py` — prints the cluster.toml guest-service
   snippet embedding agent + CLI; the agent puts `keygate` on PATH inside

@@ -221,16 +221,26 @@ Proven live 2026-12-26 with two echo upstreams; see README
 
     python3 scripts/provider_proof.py --local-fake
     # inside the enrolled machine, real key only in the secret store:
-    keygate run --as KEYGATE_TOKEN -- python3 provider_proof.py \
+    keygate run --as KEYGATE_TOKEN -- keygate-provider-proof \
         --live --model <your-model> --json proof.json
 
 Local-fake proves the harness (deny-all enroll, streaming, fork
 copied-dummy denied, fork own dummy, revoke, dollar cap). Live
 streams one small real call and measures first-token time and usage;
+add `--price-input-per-mtok <usd> --price-output-per-mtok <usd>`
+(both, or neither) and the proof JSON also records the estimated
+provider cost from the reported usage — unknown usage stays unknown
+cost, never $0;
 the fork/revoke/cap host steps are listed in its JSON report. On a
 TLS gateway, `--live` honours `KEYGATE_CA` (or the embedded
 `ca.pem`) exactly like the CLI — no extra flag, and an unreachable
 gateway is a plain sentence with the doctor hint, not a traceback.
+If you added the provider as a named second upstream (the safe way),
+mark your existing upstream `"default": true` in the `upstreams` list:
+bare paths (`/v1/...`) keep routing to it unchanged, named paths win,
+and existing machines need no base-URL change. Then add
+`--upstream <name>` so the proof calls `/<name>/v1/...` instead of the
+bare path. Without a default, a bare path is 403 `unknown_upstream`.
 
 ## What a recipe does not give you
 
