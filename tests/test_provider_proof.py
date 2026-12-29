@@ -587,4 +587,29 @@ for mode, rc, live_flag in (("deny", 0, False), ("wrong", 1, False),
 srv.shutdown()
 print("live expect-denied fork/revoke beats OK")
 
+# --plan sizes the one-wake cap with no network/token/spend: exact
+# variables, cap trips inside --cap-probe, shared-total fork warning,
+# honest not-a-real-call label; refuses missing prices.
+with tempfile.TemporaryDirectory() as td:
+    out = os.path.join(td, "plan.json")
+    p = run("--plan", "--model", "mistral-small-latest",
+            "--upstream", "mistral",
+            "--price-input-per-mtok", "0.15",
+            "--price-output-per-mtok", "0.60",
+            "--cap-probe", "8", "--json", out)
+    assert p.returncode == 0, p.stdout + p.stderr
+    rep = json.load(open(out))
+    assert rep["mode"] == "plan" and rep["live_provider"] is False
+    assert rep["provider_reached"] == "not_attempted"
+    assert rep["variables"] == {
+        "KEYGATE_COST_PER_CALL_USD": "0.000029",
+        "KEYGATE_BUDGET_USD_PER_MACHINE": "0.000116"}, rep
+    assert rep["allowed_calls_before_cap"] == 4
+    assert rep["estimated_max_provider_spend_usd"] == 0.000144
+    assert "KEYGATE_BUDGET_USD_TOTAL" in p.stdout
+    assert "not a real" in p.stdout and "dmy_" not in p.stdout
+p = run("--plan", "--model", "m", "--cap-probe", "8")
+assert p.returncode == 2 and "nothing was called" in p.stderr, p.stdout + p.stderr
+print("plan sizes one-wake cap, no spend OK")
+
 print("ALL PROVIDER PROOF TESTS PASS")

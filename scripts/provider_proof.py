@@ -19,6 +19,14 @@ Two modes:
       stops the parent, off-list route 403. LOCAL FAKE only -- this
       proves the harness, not a real provider.
 
+  python3 scripts/provider_proof.py --plan --model <model> \
+      --price-input-per-mtok P --price-output-per-mtok Q --cap-probe 8
+      No network, no token, no spend: sizes the gateway dollar-cap
+      variables so the cap trips inside --cap-probe on the one wake
+      (hand arithmetic there risks a wasted wake or a shared total
+      budget blocking the fork beat), and prints the exact beat
+      order with a worst-case provider-spend estimate.
+
   keygate run --as KEYGATE_TOKEN -- keygate-provider-proof \
       --live --model <provider-model> [--json proof.json]
       Inside an enrolled machine, with the real provider key only in
@@ -37,7 +45,7 @@ Two modes:
       The dummy comes from the environment, never argv, and neither
       dummy nor real key is ever printed.
 """
-import argparse, contextlib, http.client, io, json, os, re, ssl, sys, tempfile, threading, time
+import argparse, contextlib, http.client, io, json, math, os, re, ssl, sys, tempfile, threading, time
 import urllib.error, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -785,10 +793,93 @@ def live(model, json_path, base, token_env, upstream=None,
     return 0 if all(b["ok"] for b in beats) else 1
 
 
+def plan(model, upstream, price_in, price_out, cap_probe, json_path):
+    """Size the one-wake dollar cap before any key exists.
+
+    Gateway accounting is per call in micro-dollars. Worst case for
+    the fixed proof prompt is bounded at 128 input tokens (prompt is
+    ~15 words; generous) and 16 output tokens (max_tokens), so
+    cost_per_call is that ceiling, never an understatement. Allowed
+    calls A = min(4, cap_probe): parent stream + A-1 probes succeed,
+    probe A trips the 429, inside the bound. Per-machine budget is
+    the proof cap; a shared total budget must additionally leave room
+    for the fork's own allowed call or it blocks that beat.
+    """
+    if not model or price_in is None or price_out is None \
+            or price_in < 0 or price_out < 0 \
+            or not 1 <= cap_probe <= 50:
+        print("--plan needs --model, both --price-*-per-mtok >= 0, "
+              "and --cap-probe 1..50; nothing was called",
+              file=sys.stderr)
+        return 2
+    worst_micro = 128 * price_in + 16 * price_out
+    cost_micro = max(1, math.ceil(worst_micro))
+    allowed = min(4, cap_probe)
+    budget_micro = cost_micro * allowed
+    # Parent A calls + fork 1 allowed call; denied beats never reach
+    # the provider. Rejected stream_options retry may or may not
+    # bill at the provider, so this is an estimate, not a promise.
+    est_max_usd = round(worst_micro * (allowed + 1) / 1e6, 8)
+    variables = {
+        "KEYGATE_COST_PER_CALL_USD": f"{cost_micro / 1e6:.6f}",
+        "KEYGATE_BUDGET_USD_PER_MACHINE": f"{budget_micro / 1e6:.6f}",
+    }
+    up = f" --upstream {upstream}" if upstream else ""
+    beats = [
+        "host: add named upstream (scripts/add_upstream.py), set the "
+        "two variables below, redeploy gateway; leave "
+        "KEYGATE_BUDGET_USD_TOTAL unset, or if already set confirm "
+        f"it allows at least {allowed + 1} more calls (parent "
+        f"{allowed} + fork 1) plus prior spend, else the shared "
+        "total blocks the fork beat; budget window must outlast "
+        "the proof (check KEYGATE_BUDGET_WINDOW_SECONDS); confirm "
+        "parent spent_usd_this_machine is 0 (whoami) or reset "
+        "spend first, prior demo calls shrink the allowance; a "
+        "stream_options 422 retry is a second charged call and "
+        "only makes the cap trip one probe sooner",
+        f"parent machine: keygate-provider-proof --live --model "
+        f"{model}{up} --cap-probe {cap_probe} (stream 200, off-list "
+        f"403, dollar cap 429 on probe {allowed})",
+        "fork with parent dummy: --expect-denied "
+        "token_bound_to_other_machine (403, zero provider spend)",
+        "enroll fork, own dummy: --live stream 200",
+        "operator revoke fork: --expect-denied identity_revoked "
+        "(403, zero provider spend)",
+        "delete disposable provider key; restore demo preflight GO; "
+        "hibernate machines; stop box verified",
+    ]
+    report = {"mode": "plan", "live_provider": False,
+              "provider_reached": "not_attempted", "model": model,
+              "upstream": upstream, "cap_probe": cap_probe,
+              "allowed_calls_before_cap": allowed,
+              "assumed_max_input_tokens": 128,
+              "assumed_max_output_tokens": 16,
+              "variables": variables,
+              "estimated_max_provider_spend_usd": est_max_usd,
+              "beats": beats}
+    print("PLAN ONLY -- no network, no token, no spend, not a real "
+          "provider call.")
+    for k, v in variables.items():
+        print(f"{k}={v}")
+    print(f"cap trips on probe {allowed} of --cap-probe {cap_probe}; "
+          f"estimated max provider spend ${est_max_usd:.8f} "
+          f"(parent {allowed} + fork 1 calls at worst-case tokens; "
+          "denied beats spend zero)")
+    for i, b in enumerate(beats, 1):
+        print(f"{i}. {b}")
+    if json_path:
+        with open(json_path, "w") as f:
+            json.dump(report, f, indent=2)
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--local-fake", action="store_true",
                     help="run the full proof sequence vs a fake provider")
+    ap.add_argument("--plan", action="store_true",
+                    help="no network/spend: size dollar-cap variables "
+                         "and print the one-wake beat order")
     ap.add_argument("--live", action="store_true",
                     help="inside an enrolled machine: one real streaming call")
     ap.add_argument("--model", help="provider model id (required for --live)")
@@ -817,6 +908,9 @@ def main(argv=None):
              "beats); a pass spends zero provider money")
     ap.add_argument("--json", help="write the proof report JSON here")
     a = ap.parse_args(argv)
+    if a.plan:
+        return plan(a.model, a.upstream, a.price_input_per_mtok,
+                    a.price_output_per_mtok, a.cap_probe, a.json)
     if a.live:
         if not a.model:
             return refusal(a.json, a.model, a.upstream,
