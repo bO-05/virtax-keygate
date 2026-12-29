@@ -220,6 +220,7 @@ def _read(name):
     return open(f).read() if os.path.exists(f) else ""
 _rec=_read("PROVIDER-RECIPES.md"); _secmd=_read("SECURITY.md"); _rel=_read("RELEASE-CHECKLIST.md")
 check("provider recipes exist with 4 providers", all(x in _rec for x in ("api.openai.com","api.anthropic.com","api.mistral.ai","generativelanguage.googleapis.com")))
+check("second upstream default keeps bare paths", '"default": true' in _rec and "bare paths" in _rec)
 # Gemini native SDK sends x-goog-api-key, reads no base-URL env, and
 # GOOGLE_API_KEY beats GEMINI_API_KEY (checked 2026-12-28). Recipe must
 # name the header + both traps; README style list must include it.
@@ -293,6 +294,25 @@ check("submission draft fresh-host live, not local-only (when present)",
 check("README proof index gives suite run command",
       "python3 scripts/run_tests.py" in README
       and "no network" in README.split("## Proof index",1)[1].split("## Layout",1)[0])
+
+# Demo storyboard (local only, guarded when present): the 2:55 closing
+# row must match the demo close frame -- fresh-host install proven live
+# 2026-12-28 (echo upstream, not re-staged on camera) -- or the spoken
+# closing undersells/mismatches the frame Gilang films on 30 Dec.
+_story=_read("DEMO-STORYBOARD.md")
+_story_flat=" ".join(_story.split())
+check("storyboard closing matches close frame (when present)",
+      not _story or ("fresh host" in _story_flat
+                     and "not re-staged" in _story_flat
+                     and "echo upstream" in _story_flat))
+
+# Generated filming artifacts (rehearsal operator page, demo frames)
+# land in the repo root by default; they must be gitignored or a
+# filming-day rehearsal leaves untracked HTML a selected-file push
+# could sweep up.
+_gi = _read(".gitignore")
+check("generated filming artifacts gitignored",
+      "rehearsal-operator.html" in _gi and "demo.html" in _gi)
 
 print(f"\n{'ALL PASS' if not fails else str(len(fails)) + ' FAILURES: ' + ', '.join(fails)}")
 sys.exit(1 if fails else 0)

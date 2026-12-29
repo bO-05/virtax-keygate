@@ -10,24 +10,28 @@ Two modes:
 
   python3 scripts/provider_proof.py --local-fake [--json proof.json]
       The whole proof sequence against a fake OpenAI-style provider
-      through the real gateway code: deny-all before enroll, parent
+      through the real gateway code, in the exact one-wake topology
+      (demo upstream marked default, provider as named second
+      upstream): deny-all before enroll, parent
       streams a chat answer (time to first token + usage measured),
       fork presenting the parent dummy denied, fork enrolled with its
       own dummy allowed, operator revoke stops the fork, dollar cap
       stops the parent, off-list route 403. LOCAL FAKE only -- this
       proves the harness, not a real provider.
 
-  keygate run --as KEYGATE_TOKEN -- python3 provider_proof.py \
+  keygate run --as KEYGATE_TOKEN -- keygate-provider-proof \
       --live --model <provider-model> [--json proof.json]
       Inside an enrolled machine, with the real provider key only in
       the host secret store: streams one small real chat completion
       with the dummy, measures first-token/total time, reads usage
-      when the provider sends it, probes an off-list route, and
-      prints the exact host-side fork/revoke/cap steps still owed.
+      when the provider sends it, probes an off-list route, with
+      --cap-probe N also proves the dollar cap stopping use (bounded
+      tiny calls until the gateway 429), and prints the exact
+      host-side fork/revoke steps still owed.
       The dummy comes from the environment, never argv, and neither
       dummy nor real key is ever printed.
 """
-import argparse, contextlib, io, json, os, ssl, sys, tempfile, threading, time
+import argparse, contextlib, http.client, io, json, os, re, ssl, sys, tempfile, threading, time
 import urllib.error, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -36,6 +40,7 @@ sys.path.insert(0, os.path.join(ROOT, "src"))
 
 FAKE_SECRET = "fake-provider-secret-for-local-proof"
 FAKE_OPERATOR = "fake-operator-token-for-local-proof"
+FAKE_DEMO_SECRET = "fake-demo-secret-for-local-proof"
 PARENT, FORK, HOST = "10.64.1.1", "10.64.1.2", "10.64.1.9"
 CHAT = "/v1/chat/completions"
 PROMPT = [{"role": "user", "content": "Reply with exactly: keygate proof ok"}]
@@ -106,20 +111,52 @@ class FakeProvider(BaseHTTPRequestHandler):
         self.wfile.write(b"data: [DONE]\n\n"); self.wfile.flush()
 
 
+class FakeDemo(BaseHTTPRequestHandler):
+    """Demo charges upstream: only answers its own secret, bare path."""
+    seen_auth = []
+
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        FakeDemo.seen_auth.append(self.headers.get("Authorization", ""))
+        ok = self.path == "/v1/charges" and \
+            self.headers.get("Authorization") == "Bearer " + FAKE_DEMO_SECRET
+        payload = json.dumps(
+            {"charges": [], "real_secret_received": ok}).encode()
+        self.send_response(200 if ok else 401)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers(); self.wfile.write(payload)
+
+
 def local_fake(json_path):
     from keygate import Keygate
     provider = ThreadingHTTPServer(("127.0.0.1", 0), FakeProvider)
     threading.Thread(target=provider.serve_forever, daemon=True).start()
+    demo = ThreadingHTTPServer(("127.0.0.1", 0), FakeDemo)
+    threading.Thread(target=demo.serve_forever, daemon=True).start()
     os.environ["KEYGATE_OPERATOR_TOKEN"] = FAKE_OPERATOR
+    os.environ["KEYGATE_FAKE_PROVIDER_SECRET"] = FAKE_SECRET
+    os.environ["KEYGATE_FAKE_DEMO_SECRET"] = FAKE_DEMO_SECRET
     tmp = tempfile.mkdtemp(prefix="keygate-provider-proof-")
-    cfg = {"upstream": f"http://127.0.0.1:{provider.server_port}",
+    # Exact one-wake topology: demo stays default so bare /v1 demo
+    # paths keep working, provider rides as named second upstream.
+    cfg = {"upstreams": [
+               {"name": "demo", "default": True,
+                "upstream": f"http://127.0.0.1:{demo.server_port}",
+                "secret_env": "KEYGATE_FAKE_DEMO_SECRET",
+                "allow": [{"method": "GET", "prefix": "/v1/charges"}]},
+               {"name": "mistral",
+                "upstream": f"http://127.0.0.1:{provider.server_port}",
+                "secret_env": "KEYGATE_FAKE_PROVIDER_SECRET",
+                "allow": [{"method": "POST", "prefix": CHAT}]}],
            "allowed_identities": [],  # deny-all until operator enrolls
-           "allow": [{"method": "POST", "prefix": CHAT}],
-           "cost_per_call_usd": 0.01, "budget_usd_per_machine": 0.03,
+           "cost_per_call_usd": 0.01, "budget_usd_per_machine": 0.04,
            "budget_usd_total": 1.00,
            "state_path": os.path.join(tmp, "state.json")}
     with contextlib.redirect_stdout(io.StringIO()):
-        kg = Keygate(cfg, FAKE_SECRET, worker_sock=None,
+        kg = Keygate(cfg, "", worker_sock=None,
                      audit_path=os.path.join(tmp, "audit.jsonl"))
     beats, meas = [], {}
 
@@ -138,7 +175,7 @@ def local_fake(json_path):
                            "max_tokens": 16, "stream": True,
                            "stream_options": {"include_usage": True}}).encode()
         t0 = time.perf_counter()
-        st, out = call("POST", CHAT,
+        st, out = call("POST", "/mistral" + CHAT,
                        {"authorization": "Bearer " + dummy,
                         "content-type": "application/json",
                         "accept": "text/event-stream"}, body, src)
@@ -182,12 +219,27 @@ def local_fake(json_path):
          f"streamed {content!r}, first token {ttft:.0f} ms, "
          f"total {total:.0f} ms, usage {usage}", status=st)
 
+    st, out = call("GET", "/v1/charges",
+                   {"authorization": "Bearer " + parent_dummy}, b"", PARENT)
+    if isinstance(out, (bytes, bytearray)):
+        out = json.loads(out)
+    beat("bare_demo_default_200",
+         st == 200 and isinstance(out, dict)
+         and out.get("real_secret_received") is True
+         and FakeDemo.seen_auth[-1] == "Bearer " + FAKE_DEMO_SECRET
+         and all(FAKE_DEMO_SECRET not in a
+                 for a in FakeProvider.seen_auth)
+         and all(FAKE_SECRET not in a for a in FakeDemo.seen_auth),
+         "bare /v1/charges still routes to the default demo upstream "
+         "with only the demo secret; provider secret never crossed",
+         status=st)
+
     # Enroll the fork first: deny-all checks enrollment before token
     # binding, so an unenrolled fork hears identity_not_allowed; the
     # copied-dummy denial is what an enrolled fork must get.
     st, who_f = call("GET", "/keygate/whoami", {}, b"", FORK)
     enroll(who_f["identity"])
-    st, out = call("POST", CHAT,
+    st, out = call("POST", "/mistral" + CHAT,
                    {"authorization": "Bearer " + parent_dummy,
                     "content-type": "application/json"},
                    json.dumps({"model": "fake-model", "messages": PROMPT,
@@ -204,7 +256,7 @@ def local_fake(json_path):
     beat("fork_own_dummy_200", st == 200 and content == "keygate proof ok",
          "enrolled fork streams with its own dummy, 200", status=st)
 
-    st, out = call("POST", "/v1/embeddings",
+    st, out = call("POST", "/mistral/v1/embeddings",
                    {"authorization": "Bearer " + parent_dummy,
                     "content-type": "application/json"}, b"{}", PARENT)
     beat("off_list_route_403",
@@ -221,7 +273,7 @@ def local_fake(json_path):
          f"revoked fork call denied {st} {out.get('code') if isinstance(out, dict) else ''}",
          status=st, code=out.get("code") if isinstance(out, dict) else None)
 
-    for _ in range(2):  # parent calls 2 and 3 reach its $0.03 cap exactly
+    for _ in range(2):  # demo 1 + chat 3 reach the $0.04 cap exactly
         st, content, *_ = stream(parent_dummy, PARENT)
         assert st == 200, (st, content)
     st, out, *_ = stream(parent_dummy, PARENT)
@@ -229,10 +281,10 @@ def local_fake(json_path):
     beat("dollar_cap_stops_parent",
          st == 429 and out.get("code") == "budget_exceeded"
          and FakeProvider.calls == 4,
-         "parent spent its $0.03 cap ($0.01/call); next call 429 "
+         "parent spent its $0.04 cap ($0.01/call); next call 429 "
          "budget_exceeded before the provider (4 provider calls total)",
          status=st, code=out.get("code") if isinstance(out, dict) else None)
-    provider.shutdown()
+    provider.shutdown(); demo.shutdown()
     report = {"mode": "local-fake", "live_provider": False,
               "beats": beats, "measurements": meas,
               "note": "harness proof only; real-provider call still owed "
@@ -261,20 +313,95 @@ def gateway_ca():
     return None
 
 
-def live(model, json_path, base, token_env):
+class _Rejected:
+    """An already-read error response, replayed once."""
+    def __init__(self, code, body):
+        self.code = self.status = code
+        self._body = body
+    def read(self):
+        return self._body
+
+
+def refusal(json_path, model, upstream, price_in, price_out, beat, msg):
+    """One wake must leave evidence for EVERY --live failure,
+    argument refusals included, and never claim a live provider
+    was reached. Returns the exit code (2: operator fix, retry)."""
+    print(f"✗ {msg}", file=sys.stderr)
+    if json_path:
+        with open(json_path, "w") as f:
+            json.dump({"mode": "live", "live_provider": False,
+                       "provider_reached": "not_attempted",
+                       "error_code": None,
+                       "model": model, "upstream": upstream,
+                       "beats": [{"beat": beat, "ok": False,
+                                  "detail": msg}],
+                       "measurements": {
+                           "ttft_ms": None, "total_ms": None,
+                           "usage": None,
+                           "stream_options_retry": False,
+                           "estimated_cost_usd": None,
+                           "price_input_per_mtok_usd": price_in,
+                           "price_output_per_mtok_usd": price_out},
+                       "error_status": None,
+                       "error_excerpt": msg}, f, indent=2)
+    return 2
+
+
+def live(model, json_path, base, token_env, upstream=None,
+         price_in=None, price_out=None, cap_probe=0):
     token = os.environ.get(token_env, "")
     if not token:
-        print(f"✗ no dummy in ${token_env}: run inside the machine via "
-              f"keygate run --as {token_env} -- python3 provider_proof.py "
-              f"--live --model {model}", file=sys.stderr)
-        return 2
+        # Same one-wake evidence rule as every other failure: a
+        # forgotten wrapper still leaves JSON, never claims live.
+        return refusal(json_path, model, upstream, price_in, price_out,
+                       "dummy_present",
+                       f"no dummy in ${token_env}: run inside the "
+                       f"machine via keygate run --as {token_env} -- "
+                       f"keygate-provider-proof --live "
+                       f"--model {model}")
     beats = []
+    state = {"retried": False}
     ca = gateway_ca()
     if base is None:
         base = os.environ.get("KEYGATE_URL") or (
             "https://169.254.169.254" if ca else "http://169.254.169.254")
+    if not base.startswith(("http://", "https://")):
+        # A scheme-less KEYGATE_URL/--base used to traceback inside
+        # urllib (unknown url type) with no JSON at all.
+        return refusal(json_path, model, upstream, price_in, price_out,
+                       "gateway_base",
+                       f"gateway base {base!r} has no http:// or "
+                       f"https:// scheme: set KEYGATE_URL or --base "
+                       f"to the full gateway URL")
     ctx = ssl.create_default_context(cafile=ca) if ca and \
         base.startswith("https://") else None
+
+    def transport_fail(msg):
+        # One wake must leave evidence even when nothing answered:
+        # a transport failure used to exit with no JSON at all, and
+        # must never claim a live provider was reached.
+        msg = msg.replace(token, "<dummy>")
+        beats.append({"beat": "transport", "ok": False, "detail": msg})
+        print(f"\u2717 {msg}", file=sys.stderr)
+        if json_path:
+            with open(json_path, "w") as f:
+                json.dump({"mode": "live",
+                           "live_provider": any(b["ok"] for b in beats),
+                           "provider_reached": "answered" if any(
+                               b["ok"] for b in beats) else "not_reached",
+                           "error_code": None,
+                           "model": model, "upstream": upstream,
+                           "beats": beats,
+                           "measurements": {
+                               "ttft_ms": None, "total_ms": None,
+                               "usage": None,
+                               "stream_options_retry": state["retried"],
+                               "estimated_cost_usd": None,
+                               "price_input_per_mtok_usd": price_in,
+                               "price_output_per_mtok_usd": price_out},
+                           "error_status": None,
+                           "error_excerpt": msg}, f, indent=2)
+        raise SystemExit(1)
 
     def post(path, payload):
         req = urllib.request.Request(base.rstrip("/") + path, method="POST")
@@ -292,65 +419,192 @@ def live(model, json_path, base, token_env):
                     if isinstance(e.reason, ssl.SSLError) else
                     "is the gateway up and this machine enrolled? "
                     "keygate doctor says which")
-            print(f"\u2717 cannot reach the gateway at {base}: {e.reason}; "
-                  f"{hint}", file=sys.stderr)
-            raise SystemExit(1)
+            transport_fail(f"cannot reach the gateway at {base}: "
+                           f"{e.reason}; {hint}")
+        except (OSError, http.client.HTTPException) as e:
+            # A gateway that accepts then hangs times out waiting
+            # for headers as TimeoutError, not URLError: that used
+            # to traceback and leave the one wake with no JSON.
+            transport_fail(f"gateway at {base} did not answer: {e}; "
+                           f"gateway audit shows whether the provider "
+                           f"was reached")
 
+    def read_body(resp):
+        try:
+            return resp.read()
+        except (OSError, http.client.HTTPException) as e:
+            transport_fail(f"connection dropped reading the gateway "
+                           f"reply: {e}; gateway audit shows whether "
+                           f"the provider was reached")
+
+    prefix = f"/{upstream}" if upstream else ""
     payload = {"model": model, "messages": PROMPT, "max_tokens": 16,
                "stream": True, "stream_options": {"include_usage": True}}
     t0 = time.perf_counter()
-    resp = post(CHAT, payload)
+    resp = post(prefix + CHAT, payload)
+    retried = False
     if getattr(resp, "code", 200) in (400, 422):
-        # Provider rejects the usage option (OpenAI-style 400,
-        # Mistral-native validation 422); usage may still arrive.
-        payload.pop("stream_options")
-        resp = post(CHAT, payload)
+        # Retry only when the rejection names stream_options
+        # (OpenAI-style 400, Mistral-native validation 422): any
+        # other 400/422 (wrong model, bad key shape) would fail
+        # identically, and a duplicate call wastes the one wake.
+        err = read_body(resp)
+        if b"stream_options" in err or b"extra fields" in err:
+            payload.pop("stream_options")
+            retried = state["retried"] = True
+            # Clock restarts: latency measures the accepted call only.
+            t0 = time.perf_counter()
+            resp = post(prefix + CHAT, payload)
+        else:
+            resp = _Rejected(resp.code, err)
     status = getattr(resp, "status", getattr(resp, "code", None))
     raw, ttft = b"", None
     if status == 200:
-        while True:
-            chunk = resp.read(4096)
-            if not chunk:
-                break
-            raw += chunk
-            if ttft is None and b'"content"' in raw:
-                ttft = (time.perf_counter() - t0) * 1000
+        # Line by line, never read(4096): buffered reads return at
+        # stream end, which reported ttft == total; and the empty
+        # role chunk providers send first is not a token.
+        try:
+            while True:
+                line = resp.readline()
+                if not line:
+                    break
+                raw += line
+                if ttft is None and parse_sse(line)[0]:
+                    ttft = (time.perf_counter() - t0) * 1000
+        except (OSError, http.client.HTTPException) as e:
+            transport_fail(f"stream dropped mid-call after "
+                           f"{len(raw)} bytes: {e}; gateway audit "
+                           f"shows whether the provider was reached")
     else:
-        raw = resp.read()
+        raw = read_body(resp)
     total = (time.perf_counter() - t0) * 1000
     content, usage = parse_sse(raw) if status == 200 else ("", None)
+    # Provider cost from reported usage x operator-supplied prices:
+    # tokens alone force hand arithmetic on the one wake, and a
+    # missing usage must read as unknown cost, never $0.
+    est_cost = None
+    if usage and price_in is not None and \
+            usage.get("prompt_tokens") is not None and \
+            usage.get("completion_tokens") is not None:
+        est_cost = round((usage["prompt_tokens"] * price_in +
+                          usage["completion_tokens"] * price_out) / 1e6, 8)
     ok = status == 200 and bool(content) and token.encode() not in raw
     beats.append({"beat": "live_stream", "ok": ok, "status": status,
                   "detail": f"streamed {len(content)} chars, first token "
                             f"{ttft and round(ttft)} ms, total {round(total)} ms"})
     print(f"{'✓' if ok else '✗'} live_stream: {beats[-1]['detail']}")
+    if est_cost is not None:
+        print(f"  estimated provider cost ${est_cost:.8f} "
+              f"(usage x supplied per-Mtok prices)")
     if not ok:
-        print(f"provider/gateway said {status}: "
-              f"{raw[:300].decode('utf-8', 'replace')}", file=sys.stderr)
+        excerpt = raw[:300].decode("utf-8", "replace").replace(token, "<dummy>")
+        # A gateway denial (not enrolled, budget spent, off-list)
+        # happens before the provider: claiming live_provider there
+        # overstates the one wake's evidence. Gateway errors carry
+        # code+hint+request_id; provider errors do not. An
+        # upstream_* failure is honestly unknown (may have acted).
+        error_code, reached = None, "answered"
+        try:
+            obj = json.loads(raw)
+        except ValueError:
+            obj = None
+        if isinstance(obj, dict) and isinstance(obj.get("code"), str) \
+                and "hint" in obj and "request_id" in obj:
+            error_code = obj["code"]
+            reached = "unknown" if error_code.startswith("upstream_") \
+                else "gateway_denied"
+        print(f"provider/gateway said {status}: {excerpt}", file=sys.stderr)
+        if json_path:  # one wake must leave evidence even on rejection
+            with open(json_path, "w") as f:
+                json.dump({"mode": "live",
+                           "live_provider": reached == "answered",
+                           "provider_reached": reached,
+                           "error_code": error_code,
+                           "model": model, "upstream": upstream,
+                           "beats": beats,
+                           "measurements": {
+                               "ttft_ms": ttft and round(ttft, 1),
+                               "total_ms": round(total, 1), "usage": usage,
+                               "stream_options_retry": retried,
+                               "estimated_cost_usd": est_cost,
+                               "price_input_per_mtok_usd": price_in,
+                               "price_output_per_mtok_usd": price_out},
+                           "error_status": status,
+                           "error_excerpt": excerpt}, f, indent=2)
         return 1
-    resp = post("/v1/embeddings", {"model": model, "input": "probe"})
+    resp = post(prefix + "/v1/embeddings", {"model": model, "input": "probe"})
     status = getattr(resp, "status", getattr(resp, "code", None))
-    body = resp.read()
+    body = read_body(resp)
     ok = status == 403 and b"route_not_allowlisted" in body
     beats.append({"beat": "off_list_route_403", "ok": ok, "status": status,
                   "detail": "off-list route denied 403 route_not_allowlisted"})
     print(f"{'✓' if ok else '✗'} off_list_route_403: {status}")
-    report = {"mode": "live", "live_provider": True, "model": model,
+    # Dollar-cap beat, opt-in and bounded (--cap-probe N): tiny
+    # non-stream calls until the gateway's own 429 budget_exceeded,
+    # so "cap stopping use" is JSON evidence from the same run
+    # instead of manual host repeats. Each probe is a real provider
+    # call, so N is explicit and capped; a cap that never trips
+    # within N fails honestly and stays an owed host step.
+    cap_info = None
+    if cap_probe:
+        probes, code = 0, None
+        while probes < cap_probe:
+            probes += 1
+            resp = post(prefix + CHAT,
+                        {"model": model, "messages": PROMPT,
+                         "max_tokens": 1, "stream": False})
+            status = getattr(resp, "status",
+                             getattr(resp, "code", None))
+            body = read_body(resp)
+            if status == 429:
+                try:
+                    code = json.loads(body).get("code")
+                except ValueError:
+                    code = None
+                break
+            if status != 200:
+                code = f"unexpected_status_{status}"
+                break
+        tripped = code in ("budget_exceeded", "budget_exceeded_total")
+        cap_info = {"probes": probes, "tripped": tripped,
+                    "code": code if tripped else None}
+        beats.append({"beat": "dollar_cap_429", "ok": tripped,
+                      "status": 429 if tripped else status,
+                      "detail": (f"dollar cap stopped use after "
+                                 f"{probes} probe(s): 429 {code}"
+                                 if tripped else
+                                 f"cap did not trip within "
+                                 f"{cap_probe} probe(s) "
+                                 f"(last: {code or status}); budget "
+                                 f"may be unset or larger than the "
+                                 f"probe bound")})
+        print(f"{'✓' if tripped else '✗'} dollar_cap_429: "
+              f"{beats[-1]['detail']}")
+    owed = ["fork the machine; fork presenting this dummy must get "
+            "403 token_bound_to_other_machine",
+            "enroll fork from host; fork own dummy streams 200",
+            "operator revoke fork; fork call denied"]
+    if not (cap_info and cap_info["tripped"]):
+        owed.append("dollar cap: repeat until 429 budget_exceeded")
+    owed.append("delete the disposable provider key; restore demo "
+                "preflight GO; hibernate machines; stop box verified")
+    report = {"mode": "live", "live_provider": True,
+              "provider_reached": "answered", "error_code": None,
+              "model": model,
+              "upstream": upstream,
               "beats": beats,
               "measurements": {"ttft_ms": ttft and round(ttft, 1),
-                               "total_ms": round(total, 1), "usage": usage},
-              "owed_host_steps": [
-                  "fork the machine; fork presenting this dummy must get "
-                  "403 token_bound_to_other_machine",
-                  "enroll fork from host; fork own dummy streams 200",
-                  "operator revoke fork; fork call denied",
-                  "dollar cap: repeat until 429 budget_exceeded",
-                  "delete the disposable provider key; restore demo "
-                  "preflight GO; hibernate machines; stop box verified"]}
+                               "total_ms": round(total, 1), "usage": usage,
+                               "stream_options_retry": retried,
+                               "estimated_cost_usd": est_cost,
+                               "price_input_per_mtok_usd": price_in,
+                               "price_output_per_mtok_usd": price_out,
+                               "cap_probe": cap_info},
+              "owed_host_steps": owed}
     if json_path:
         with open(json_path, "w") as f:
             json.dump(report, f, indent=2)
-    print("Live in-machine beats done. Host-side fork/revoke/cap steps "
+    print("Live in-machine beats done. Host-side fork/revoke steps "
           "still owed (listed in the JSON report).")
     return 0 if all(b["ok"] for b in beats) else 1
 
@@ -366,16 +620,61 @@ def main(argv=None):
         help="gateway base URL (default $KEYGATE_URL, else https "
              "link-local gateway when a CA is pinned via $KEYGATE_CA "
              "or embedded ca.pem, else http)")
+    ap.add_argument("--upstream", default=None,
+        help="named second upstream (e.g. mistral): proof calls go to "
+             "/<name>/v1/... so the demo upstream stays untouched")
     ap.add_argument("--token-env", default="KEYGATE_TOKEN",
                     help="env var holding the dummy (never argv)")
+    ap.add_argument("--price-input-per-mtok", type=float, default=None,
+        help="provider input price USD per million tokens; with "
+             "--price-output-per-mtok, proof JSON records estimated "
+             "cost from reported usage")
+    ap.add_argument("--price-output-per-mtok", type=float, default=None,
+        help="provider output price USD per million tokens")
+    ap.add_argument("--cap-probe", type=int, default=0,
+        help="also prove the dollar cap in-machine: up to N tiny "
+             "calls until the gateway 429 budget_exceeded (0=off, "
+             "max 50; each probe is a real provider call)")
     ap.add_argument("--json", help="write the proof report JSON here")
     a = ap.parse_args(argv)
     if a.live:
         if not a.model:
-            print("✗ --live needs --model <provider-model-id> "
-                  "(the model your capped key may call)", file=sys.stderr)
-            return 2
-        return live(a.model, a.json, a.base, a.token_env)
+            return refusal(a.json, a.model, a.upstream,
+                           a.price_input_per_mtok,
+                           a.price_output_per_mtok, "arguments",
+                           "--live needs --model <provider-model-id> "
+                           "(the model your capped key may call)")
+        if a.upstream is not None and not re.fullmatch(
+                r"[A-Za-z0-9][A-Za-z0-9_-]*", a.upstream):
+            return refusal(a.json, a.model, a.upstream,
+                           a.price_input_per_mtok,
+                           a.price_output_per_mtok, "arguments",
+                           f"--upstream {a.upstream!r} is not a plain "
+                           f"upstream name (letters, digits, - and _ "
+                           f"only, no path)")
+        if (a.price_input_per_mtok is None) != \
+                (a.price_output_per_mtok is None) or \
+                (a.price_input_per_mtok is not None and
+                 (a.price_input_per_mtok < 0 or
+                  a.price_output_per_mtok < 0)):
+            return refusal(a.json, a.model, a.upstream,
+                           a.price_input_per_mtok,
+                           a.price_output_per_mtok, "arguments",
+                           "--price-input-per-mtok and "
+                           "--price-output-per-mtok go together, both "
+                           ">= 0 (one price alone would understate "
+                           "the proof cost)")
+        if not 0 <= a.cap_probe <= 50:
+            return refusal(a.json, a.model, a.upstream,
+                           a.price_input_per_mtok,
+                           a.price_output_per_mtok, "arguments",
+                           f"--cap-probe {a.cap_probe} is out of "
+                           f"bounds: 0 (off) to 50 tiny calls; each "
+                           f"probe is a real provider call, so the "
+                           f"bound is explicit, never unbounded")
+        return live(a.model, a.json, a.base, a.token_env, a.upstream,
+                    a.price_input_per_mtok, a.price_output_per_mtok,
+                    a.cap_probe)
     if a.local_fake:
         return local_fake(a.json)
     ap.print_help()
