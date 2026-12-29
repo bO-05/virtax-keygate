@@ -909,16 +909,24 @@ def verify(paths, json_path):
             continue
         # One piece counted twice is not two beats: passing the
         # parent file twice (or a copy named fork.json) must not
-        # stand in for the fork stream that never ran. Identical
-        # bytes are the same evidence, counted once.
-        digest = hashlib.sha256(raw.encode()).hexdigest()
+        # stand in for the fork stream that never ran. Same JSON
+        # content is the same evidence even re-serialized with
+        # different indent/key order, counted once.
+        canon = json.dumps(rep, sort_keys=True, separators=(",", ":"))
+        digest = hashlib.sha256(canon.encode()).hexdigest()
         if digest in seen:
             problems.append(f"{path}: duplicate of {seen[digest]} "
-                            f"(identical proof piece); each beat "
-                            f"needs its own run, a copy proves "
-                            f"nothing new")
+                            f"(same proof piece, re-serialized or "
+                            f"not); each beat needs its own run, a "
+                            f"copy proves nothing new")
             continue
         seen[digest] = path
+        if not isinstance(rep.get("model"), str) \
+                or not rep["model"].strip():
+            problems.append(f"{path}: no model named; a live piece "
+                            f"always records which model answered, "
+                            f"a model-less piece proves no provider "
+                            f"call")
         if SECRET_SHAPED.search(raw):
             problems.append(f"{path}: secret-shaped string in proof "
                             f"file; packet refused, rotate anything "
@@ -931,7 +939,8 @@ def verify(paths, json_path):
     models = {r.get("model") for _, r in pieces}
     upstreams = {r.get("upstream") for _, r in pieces}
     if len(models) > 1:
-        problems.append(f"pieces disagree on model: {sorted(models)}")
+        problems.append(f"pieces disagree on model: "
+                        f"{sorted(models, key=str)}")
     if len(upstreams) > 1:
         problems.append(f"pieces disagree on upstream: "
                         f"{sorted(str(u) for u in upstreams)}")
@@ -940,10 +949,28 @@ def verify(paths, json_path):
         return {b.get("beat") for b in rep.get("beats") or []
                 if isinstance(b, dict) and b.get("ok") is True}
 
+    def measured(rep):
+        m = rep.get("measurements")
+        return isinstance(m, dict) \
+            and isinstance(m.get("ttft_ms"), (int, float)) \
+            and isinstance(m.get("total_ms"), (int, float)) \
+            and m["total_ms"] > 0 \
+            and "estimated_cost_usd" in m
+
     live_streams = [r for _, r in pieces
                     if r.get("live_provider") is True
                     and r.get("provider_reached") == "answered"
-                    and "live_stream" in ok_beats(r)]
+                    and "live_stream" in ok_beats(r)
+                    and measured(r)]
+    for path, r in pieces:
+        if r.get("live_provider") is True \
+                and "live_stream" in ok_beats(r) \
+                and not measured(r):
+            problems.append(f"{path}: live_stream ok but no "
+                            f"ttft/total latency or cost field in "
+                            f"measurements; the proof must measure "
+                            f"latency and cost, not just claim a "
+                            f"stream")
     if len(live_streams) < 2:
         problems.append("owed: two live_stream pieces (parent and "
                         "fork own dummy), each live_provider true "

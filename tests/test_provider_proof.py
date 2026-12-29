@@ -623,7 +623,8 @@ def _rep(beats, live=True, reached="answered"):
             "model": "mistral-small-latest", "upstream": "mistral",
             "beats": [{"beat": b, "ok": True, "detail": "ok"}
                       for b in beats],
-            "measurements": {"estimated_cost_usd": 0.00002}}
+            "measurements": {"ttft_ms": 120.0, "total_ms": 640.0,
+                             "estimated_cost_usd": 0.00002}}
 _pieces = {
     "parent.json": _rep(["live_stream", "off_list_route_403",
                          "dollar_cap_429"]),
@@ -658,6 +659,24 @@ with tempfile.TemporaryDirectory() as td:
     json.dump(_pieces["parent.json"], open(paths[2], "w"))
     p = run("--verify", *paths)
     assert p.returncode == 1 and "duplicate" in p.stdout, p.stdout
+    json.dump(_pieces["fork.json"], open(paths[2], "w"))
+    # Re-serialized copy (indent + key order changed) is still the
+    # same evidence, not the fork run.
+    json.dump(_pieces["parent.json"], open(paths[2], "w"),
+              indent=4, sort_keys=True)
+    p = run("--verify", *paths)
+    assert p.returncode == 1 and "duplicate" in p.stdout, p.stdout
+    # Model-less pieces prove no provider call.
+    json.dump(dict(_pieces["fork.json"], model=None),
+              open(paths[2], "w"))
+    p = run("--verify", *paths)
+    assert p.returncode == 1 and "no model" in p.stdout, p.stdout
+    # Live stream claimed with no latency/cost measurements: owed.
+    bare = dict(_pieces["fork.json"])
+    bare.pop("measurements")
+    json.dump(bare, open(paths[2], "w"))
+    p = run("--verify", *paths)
+    assert p.returncode == 1 and "measurements" in p.stdout, p.stdout
     json.dump(_pieces["fork.json"], open(paths[2], "w"))
     # Local-fake/plan piece can never pass as live proof.
     fake = dict(_pieces["parent.json"], mode="local-fake",
