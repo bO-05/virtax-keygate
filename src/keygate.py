@@ -10,7 +10,7 @@ before its guest hook rotates credentials.
 Real secret arrives via env var injected from virtax secret store; never logged,
 never returned. Upstream allowlist from config JSON.
 """
-import base64, glob, hmac, ipaddress, json, os, re, socket, ssl, sys, time, secrets, hashlib, threading, urllib.request, urllib.error, urllib.parse
+import base64, difflib, glob, hmac, ipaddress, json, os, re, socket, ssl, sys, time, secrets, hashlib, threading, urllib.request, urllib.error, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 def secret_forms(secret):
@@ -471,8 +471,38 @@ def err(code, message, hint, **extra):
     chain) and 429s carry retry_after_seconds (also the Retry-After header)."""
     return {"error": message, "code": code, "hint": hint, **extra}
 
+# Every config key the gateway reads. An unknown key refuses to start:
+# a typo'd "defualt": true was silently ignored (bare paths then die
+# unknown_upstream) and a typo'd budget key silently left spend
+# unbounded -- the operator believes a guard is on when it is not.
+CONFIG_KEYS = frozenset({
+    "upstream", "upstreams", "allow", "allow_insecure_upstream",
+    "allowed_identities", "allow_address_fallback", "state_path",
+    "operator_token_env", "identity_scopes", "rate_limit_per_min",
+    "global_rate_limit_per_min", "token_ttl_seconds", "max_identities",
+    "cost_per_call_usd", "budget_usd_per_machine", "budget_usd_total",
+    "budget_window_seconds", "max_request_bytes", "max_response_bytes",
+    "upstream_timeout_seconds", "max_audit_bytes", "max_audit_files",
+})
+UPSTREAM_KEYS = frozenset(
+    {"name", "upstream", "secret_env", "allow", "default"})
+
+def _refuse_unknown_keys(mapping, known, what):
+    unknown = sorted(set(mapping) - known)
+    if unknown:
+        hints = []
+        for key in unknown:
+            close = difflib.get_close_matches(key, known, n=1)
+            hints.append(f"{key!r}" + (f" (did you mean {close[0]!r}?)"
+                                       if close else ""))
+        raise ValueError(
+            f"unknown {what} key(s) {', '.join(hints)} -- refusing to "
+            "start rather than silently ignoring a guard you meant "
+            "to set")
+
 class Keygate:
     def __init__(self, config, real_secret, worker_sock=None, audit_path="audit.jsonl"):
+        _refuse_unknown_keys(config, CONFIG_KEYS, "config")
         self.upstream = config.get("upstream", "http://127.0.0.1:18080").rstrip("/")
         self.allow = validate_allow(
             config.get("allow", [{"method": "GET", "prefix": "/v1/"}]))
@@ -480,7 +510,7 @@ class Keygate:
         # Multi-secret / multi-upstream (incumbent parity): incumbents
         # hold many secrets, an agent machine needs several APIs at
         # once, and one gateway + one dummy must cover them all. Config
-        # "upstreams": [{name, upstream, secret_env, allow}] — the
+        # "upstreams": [{name, upstream, secret_env, allow, default?}] — the
         # machine picks by base-URL path (/openai/v1/..., /anthropic/
         # v1/...), the name is stripped, that upstream's own allowlist
         # is judged, only that upstream's secret is injected. Secrets
@@ -498,7 +528,8 @@ class Keygate:
             validate_upstream_url(self.upstream,
                                   allow_insecure=self.allow_insecure_upstream)
             self.upstreams = [{"name": "default", "upstream": self.upstream,
-                               "allow": self.allow, "secret": real_secret}]
+                               "allow": self.allow, "secret": real_secret,
+                               "default": True}]
         self.all_secrets = [u["secret"] for u in self.upstreams if u["secret"]]
         # Retired secrets (operator rotation): never injected again, but
         # their leak shapes stay in the scan forever -- an upstream
@@ -529,6 +560,18 @@ class Keygate:
                              "refusing a guessable operator token")
         self.operator_token_hash = (hashlib.sha256(op_tok.encode()).hexdigest()
                                     if op_tok else None)
+        # The operator token is the kill switch, never an upstream
+        # secret: env-name confusion when adding a second upstream
+        # (secret_env pointing at the operator token) would inject it
+        # to the provider on every forwarded call. Refuse to start.
+        if op_tok:
+            for u in self.upstreams:
+                if u["secret"] and hmac.compare_digest(u["secret"], op_tok):
+                    raise ValueError(
+                        f"upstream {u['name']}: its secret is the operator "
+                        "token itself — the kill switch must never be sent "
+                        "to a provider; point secret_env at the provider "
+                        "key in the secret store instead")
         # Who may USE the proxy, not just hold a dummy: absent (None) = any
         # machine that can reach the gateway may register (demo default,
         # stated in README threat model); a list = only those identities,
@@ -703,6 +746,7 @@ class Keygate:
             if not isinstance(entry, dict):
                 raise ValueError("each upstream must be an object "
                                  "{name, upstream, secret_env, allow}")
+            _refuse_unknown_keys(entry, UPSTREAM_KEYS, "upstream")
             name = entry.get("name") or ""
             if not re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", name) or name == "keygate":
                 raise ValueError(f"upstream name {name!r} must be lowercase "
@@ -725,8 +769,17 @@ class Keygate:
                     "from the secret store")
             allow = validate_allow(entry.get("allow", self.allow),
                                    f"upstream {name} allow")
+            is_default = entry.get("default", False)
+            if not isinstance(is_default, bool):
+                raise ValueError(
+                    f"upstream {name}: default must be true or false")
             out.append({"name": name, "upstream": url,
-                        "allow": allow, "secret": secret})
+                        "allow": allow, "secret": secret,
+                        "default": is_default})
+        if sum(1 for u in out if u["default"]) > 1:
+            raise ValueError(
+                "at most one upstream may be marked default "
+                "(bare paths route to it; named paths still win)")
         return out
 
     def _load_state(self):
@@ -1182,6 +1235,12 @@ class Keygate:
                 names = ", ".join(u["name"] for u in self.upstreams)
                 raise ValueError(f"no upstream named {name!r}; "
                                  f"upstreams are: {names}")
+        if self.operator_token_hash and hmac.compare_digest(
+                hashlib.sha256(new_secret.encode()).hexdigest(),
+                self.operator_token_hash):
+            raise ValueError("that is the operator token itself; the "
+                             "kill switch must never become an upstream "
+                             "secret sent to a provider")
         with self.state_lock:
             if hmac.compare_digest(new_secret, up["secret"]):
                 raise ValueError("that is already the current secret; "
@@ -1491,7 +1550,8 @@ class Keygate:
                          "audit_write_failures": self.audit_write_failures,
                          # Names + routes only: upstream URLs and secret
                          # values never enter the machine.
-                         "upstreams": [{"name": u["name"], "allow": u["allow"]}
+                         "upstreams": [{"name": u["name"], "allow": u["allow"],
+                                        "default": bool(u.get("default"))}
                                        for u in self.upstreams]}
         if path == "/keygate/check" and method == "GET":
             # Token validity without touching upstream or the rate limit, so
@@ -1556,12 +1616,19 @@ class Keygate:
         if self.multi_upstream:
             name, _, rest = path.lstrip("/").partition("/")
             up = next((u for u in self.upstreams if u["name"] == name), None)
+            if up is not None:
+                up_path = "/" + rest
+            elif any(u.get("default") for u in self.upstreams):
+                # Default upstream: adding a named second upstream must
+                # not break existing bare-path machines. Named match
+                # above still wins; bare path judged by default allow.
+                up = next(u for u in self.upstreams if u.get("default"))
+                up_path = path
             if up is None:
                 names = ", ".join(u["name"] for u in self.upstreams)
                 self.audit(event="deny", req=req_id, reason="unknown_upstream", identity=ident, method=method, path=path)
                 return 403, E("unknown_upstream", f"no upstream named {name!r} on this gateway",
                               f"put the upstream name first in the base URL: /<name>/... where name is one of: {names} (keygate doctor lists them)")
-            up_path = "/" + rest
         else:
             up, up_path = self.upstreams[0], path
         if not route_allowed(up["allow"], method, up_path):

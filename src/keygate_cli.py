@@ -210,7 +210,9 @@ def doctor_once(quiet=False, verbose=False):
     # detail until something fails); --verbose expands every bound.
     ttl = who.get("token_ttl_seconds")
     ttl_s = (f"{ttl // 3600}h" if ttl and ttl >= 3600 else f"{ttl}s" if ttl else "never")
-    ups = [u.get("name") for u in who.get("upstreams") or []
+    ups = [(u.get("name") + " (default, bare paths)" if u.get("default")
+            else u.get("name"))
+           for u in who.get("upstreams") or []
            if u.get("name") and u.get("name") != "default"]
     scope = who.get("route_scope")
     routes = (", ".join(f"{s.get('method')} {s.get('prefix')}" for s in scope) or "no routes") if scope is not None else None
