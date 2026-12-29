@@ -44,6 +44,15 @@ Two modes:
       pass; an unexpected 200 fails loudly as a spent real call).
       The dummy comes from the environment, never argv, and neither
       dummy nor real key is ever printed.
+
+  python3 scripts/provider_proof.py --verify parent.json \
+      fork-denied.json fork.json revoke-denied.json [--json verdict.json]
+      No network, no spend: assembles the four one-wake JSON pieces
+      into one verdict -- every required beat ok, denied beats spent
+      zero, same model/upstream, no local-fake/plan piece passed off
+      as live, no secret-shaped string in any file. Fails naming
+      exactly what is still owed, so a missing beat cannot become a
+      false real-provider claim.
 """
 import argparse, contextlib, http.client, io, json, math, os, re, ssl, sys, tempfile, threading, time
 import urllib.error, urllib.request
@@ -873,6 +882,95 @@ def plan(model, upstream, price_in, price_out, cap_probe, json_path):
     return 0
 
 
+SECRET_SHAPED = re.compile(
+    r"Bearer\s+[A-Za-z0-9._-]{20,}|\bsk-[A-Za-z0-9_-]{16,}"
+    r"|\bdmy_[A-Za-z0-9_-]{8,}")
+
+
+def verify(paths, json_path):
+    """Assemble the one-wake JSON pieces into one honest verdict.
+
+    The wake produces four files (parent stream+off-list+cap,
+    fork parent-dummy denied, fork own-dummy stream, revoke
+    denied); eyeballing them filming-eve is how a missing beat
+    becomes a false claim. This checks, with no network/spend:
+    every required beat present and ok, denied beats reached no
+    provider, all pieces same model+upstream, no local-fake/plan
+    piece passed off as live, and no secret-shaped string in any
+    file. Anything owed is named exactly."""
+    problems, pieces = [], []
+    for path in paths:
+        try:
+            raw = open(path).read()
+            rep = json.loads(raw)
+        except (OSError, ValueError) as e:
+            problems.append(f"{path}: unreadable proof JSON ({e})")
+            continue
+        if SECRET_SHAPED.search(raw):
+            problems.append(f"{path}: secret-shaped string in proof "
+                            f"file; packet refused, rotate anything "
+                            f"that leaked and re-run")
+        if rep.get("mode") != "live":
+            problems.append(f"{path}: mode {rep.get('mode')!r} is "
+                            f"not live proof (local-fake/plan never "
+                            f"counts as a real provider call)")
+        pieces.append((path, rep))
+    models = {r.get("model") for _, r in pieces}
+    upstreams = {r.get("upstream") for _, r in pieces}
+    if len(models) > 1:
+        problems.append(f"pieces disagree on model: {sorted(models)}")
+    if len(upstreams) > 1:
+        problems.append(f"pieces disagree on upstream: "
+                        f"{sorted(str(u) for u in upstreams)}")
+
+    def ok_beats(rep):
+        return {b.get("beat") for b in rep.get("beats") or []
+                if isinstance(b, dict) and b.get("ok") is True}
+
+    live_streams = [r for _, r in pieces
+                    if r.get("live_provider") is True
+                    and r.get("provider_reached") == "answered"
+                    and "live_stream" in ok_beats(r)]
+    if len(live_streams) < 2:
+        problems.append("owed: two live_stream pieces (parent and "
+                        "fork own dummy), each live_provider true "
+                        "and provider answered")
+    if not any("off_list_route_403" in ok_beats(r)
+               for r in live_streams):
+        problems.append("owed: off_list_route_403 ok in a live piece")
+    if not any("dollar_cap_429" in ok_beats(r) for r in live_streams):
+        problems.append("owed: dollar_cap_429 ok (cap stopping use) "
+                        "in a live piece")
+    for code in ("token_bound_to_other_machine", "identity_revoked"):
+        beat = f"expect_denied_{code}"
+        if not any(beat in ok_beats(r)
+                   and r.get("provider_reached") == "not_reached"
+                   for _, r in pieces):
+            problems.append(f"owed: {beat} ok with provider not "
+                            f"reached (zero spend on that beat)")
+    verdict = {"mode": "verify",
+               "verdict": ("real_provider_proof_complete"
+                           if not problems else "incomplete"),
+               "model": next(iter(models)) if len(models) == 1 else None,
+               "upstream": (next(iter(upstreams))
+                            if len(upstreams) == 1 else None),
+               "pieces": [path for path, _ in pieces],
+               "problems": problems}
+    if problems:
+        print("INCOMPLETE real-provider proof packet:")
+        for prob in problems:
+            print(f"  - {prob}")
+    else:
+        print(f"REAL-PROVIDER PROOF COMPLETE: model "
+              f"{verdict['model']}, upstream {verdict['upstream']}, "
+              f"{len(pieces)} pieces, all beats ok, denied beats "
+              f"spent zero, no secret-shaped strings.")
+    if json_path:
+        with open(json_path, "w") as f:
+            json.dump(verdict, f, indent=2)
+    return 0 if not problems else 1
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--local-fake", action="store_true",
@@ -906,8 +1004,15 @@ def main(argv=None):
         help="with --live: one tiny call must be denied 403 with "
              "exactly this gateway code (fork parent-dummy / revoke "
              "beats); a pass spends zero provider money")
+    ap.add_argument("--verify", nargs="+", metavar="PROOF_JSON",
+                    help="no network/spend: assemble the one-wake "
+                         "proof JSON pieces (parent, fork-denied, "
+                         "fork, revoke-denied) into one verdict; "
+                         "fails naming every owed beat")
     ap.add_argument("--json", help="write the proof report JSON here")
     a = ap.parse_args(argv)
+    if a.verify:
+        return verify(a.verify, a.json)
     if a.plan:
         return plan(a.model, a.upstream, a.price_input_per_mtok,
                     a.price_output_per_mtok, a.cap_probe, a.json)

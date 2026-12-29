@@ -612,4 +612,56 @@ p = run("--plan", "--model", "m", "--cap-probe", "8")
 assert p.returncode == 2 and "nothing was called" in p.stderr, p.stdout + p.stderr
 print("plan sizes one-wake cap, no spend OK")
 
+
+# --verify assembles the four one-wake JSONs into one verdict: all
+# beats present+ok, same model/upstream, denied beats spent zero,
+# no secret-shaped string in any file; a missing/failed/local-fake
+# piece fails naming exactly what is owed. No network/spend.
+def _rep(beats, live=True, reached="answered"):
+    return {"mode": "live", "live_provider": live,
+            "provider_reached": reached,
+            "model": "mistral-small-latest", "upstream": "mistral",
+            "beats": [{"beat": b, "ok": True, "detail": "ok"}
+                      for b in beats],
+            "measurements": {"estimated_cost_usd": 0.00002}}
+_pieces = {
+    "parent.json": _rep(["live_stream", "off_list_route_403",
+                         "dollar_cap_429"]),
+    "fork-denied.json": _rep(
+        ["expect_denied_token_bound_to_other_machine"],
+        live=False, reached="not_reached"),
+    "fork.json": _rep(["live_stream", "off_list_route_403"]),
+    "revoke-denied.json": _rep(
+        ["expect_denied_identity_revoked"],
+        live=False, reached="not_reached"),
+}
+with tempfile.TemporaryDirectory() as td:
+    paths = []
+    for name, rep in _pieces.items():
+        fp = os.path.join(td, name)
+        json.dump(rep, open(fp, "w")); paths.append(fp)
+    out = os.path.join(td, "verdict.json")
+    p = run("--verify", *paths, "--json", out)
+    assert p.returncode == 0, p.stdout + p.stderr
+    v = json.load(open(out))
+    assert v["verdict"] == "real_provider_proof_complete", v
+    assert v["model"] == "mistral-small-latest", v
+    # Missing revoke piece: fails, names the owed beat.
+    p = run("--verify", *paths[:3])
+    assert p.returncode == 1 and "identity_revoked" in p.stdout, p.stdout
+    # Local-fake/plan piece can never pass as live proof.
+    fake = dict(_pieces["parent.json"], mode="local-fake",
+                live_provider=False)
+    json.dump(fake, open(paths[0], "w"))
+    p = run("--verify", *paths)
+    assert p.returncode == 1 and "not live" in p.stdout, p.stdout
+    # Secret-shaped string in a piece: refuse the packet.
+    json.dump(_pieces["parent.json"], open(paths[0], "w"))
+    leak = dict(_pieces["fork.json"])
+    leak["error_excerpt"] = "Bearer abcdefghijklmnopqrstuvwxyz012345"
+    json.dump(leak, open(paths[2], "w"))
+    p = run("--verify", *paths)
+    assert p.returncode == 1 and "secret-shaped" in p.stdout, p.stdout
+print("verify assembles one-wake proof packet OK")
+
 print("ALL PROVIDER PROOF TESTS PASS")
