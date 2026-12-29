@@ -437,6 +437,71 @@ def live(model, json_path, base, token_env, upstream=None,
                            f"reply: {e}; gateway audit shows whether "
                            f"the provider was reached")
 
+    # Cap-probe preflight, before any real provider call: whoami
+    # already exposes cost/budget/spent, so a cap that can never
+    # trip (unbounded), cannot trip within --cap-probe, or is
+    # already spent must refuse here -- not after the stream plus
+    # N probes have spent real calls on the one wake. An older
+    # gateway without these fields proceeds, labelled unavailable.
+    cap_preflight = None
+    if cap_probe:
+        cap_preflight = {"checked": False}
+        try:
+            req = urllib.request.Request(
+                base.rstrip("/") + "/keygate/whoami", method="GET")
+            req.add_header("Authorization", "Bearer " + token)
+            with urllib.request.urlopen(req, timeout=30,
+                                        context=ctx) as r:
+                who = json.loads(r.read() or b"{}")
+        except Exception:
+            who = {}
+        keys = ("cost_per_call_usd", "budget_usd_per_machine",
+                "budget_usd_total", "spent_usd_this_machine",
+                "spent_usd_total")
+        if all(isinstance(who.get(k), (int, float)) for k in keys):
+            cost = who["cost_per_call_usd"]
+            bounds = []
+            for budget, spent in (
+                    (who["budget_usd_per_machine"],
+                     who["spent_usd_this_machine"]),
+                    (who["budget_usd_total"], who["spent_usd_total"])):
+                if budget > 0 and cost > 0:
+                    bounds.append(int((budget - spent) / cost + 1e-9))
+            allowed = min(bounds) if bounds else None
+            cap_preflight = {"checked": True,
+                             "cost_per_call_usd": cost,
+                             "allowed_calls_before_cap": allowed,
+                             "cap_probe": cap_probe}
+            fix = ("set KEYGATE_COST_PER_CALL_USD and "
+                   "KEYGATE_BUDGET_USD_PER_MACHINE (and/or "
+                   "KEYGATE_BUDGET_USD_TOTAL) in the gateway "
+                   "variables so the cap trips within "
+                   f"--cap-probe {cap_probe}, then redeploy")
+            if allowed is None:
+                return refusal(
+                    json_path, model, upstream, price_in, price_out,
+                    "cap_preflight",
+                    "dollar cap is unbounded (cost_per_call_usd="
+                    f"{cost:g}, budget_usd_per_machine="
+                    f"{who['budget_usd_per_machine']:g}, "
+                    f"budget_usd_total={who['budget_usd_total']:g}): "
+                    "--cap-probe could never trip, so no provider "
+                    f"call was spent; {fix}")
+            if allowed < 1:
+                return refusal(
+                    json_path, model, upstream, price_in, price_out,
+                    "cap_preflight",
+                    "dollar budget already spent for this machine: "
+                    "the proof stream itself would 429 before "
+                    f"reaching the provider; {fix} or reset spend")
+            if allowed > cap_probe:
+                return refusal(
+                    json_path, model, upstream, price_in, price_out,
+                    "cap_preflight",
+                    f"dollar cap allows {allowed} more call(s) but "
+                    f"--cap-probe is {cap_probe}: the cap could not "
+                    "trip within the probe bound, so no provider "
+                    f"call was spent; {fix}, or raise --cap-probe")
     prefix = f"/{upstream}" if upstream else ""
     payload = {"model": model, "messages": PROMPT, "max_tokens": 16,
                "stream": True, "stream_options": {"include_usage": True}}
@@ -599,7 +664,8 @@ def live(model, json_path, base, token_env, upstream=None,
                                "estimated_cost_usd": est_cost,
                                "price_input_per_mtok_usd": price_in,
                                "price_output_per_mtok_usd": price_out,
-                               "cap_probe": cap_info},
+                               "cap_probe": cap_info,
+                               "cap_preflight": cap_preflight},
               "owed_host_steps": owed}
     if json_path:
         with open(json_path, "w") as f:

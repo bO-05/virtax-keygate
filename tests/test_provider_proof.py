@@ -501,4 +501,52 @@ with tempfile.TemporaryDirectory() as td:
     assert rep["live_provider"] is False, rep
 print("live dollar-cap probe beat OK")
 
+
+# Cap-probe preflight: whoami already exposes cost/budget/spent, so a
+# cap that can never trip (unbounded) or cannot trip within N must
+# refuse BEFORE the first real provider call, not after stream+probes.
+class PreflightGateway(CapGateway):
+    posts = 0
+    who = {}
+    def do_GET(self):
+        payload = json.dumps(PreflightGateway.who).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers(); self.wfile.write(payload)
+    def do_POST(self):
+        PreflightGateway.posts += 1
+        CapGateway.do_POST(self)
+srv = ThreadingHTTPServer(("127.0.0.1", 0), PreflightGateway)
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+base = f"http://127.0.0.1:{srv.server_port}"
+for who, why in (
+    ({"cost_per_call_usd": 0, "budget_usd_per_machine": 0,
+      "budget_usd_total": 0, "spent_usd_this_machine": 0,
+      "spent_usd_total": 0}, "unbounded"),
+    ({"cost_per_call_usd": 0.01, "budget_usd_per_machine": 1.00,
+      "budget_usd_total": 0, "spent_usd_this_machine": 0,
+      "spent_usd_total": 0}, "100 allowed calls > cap-probe 8"),
+    ({"cost_per_call_usd": 0.10, "budget_usd_per_machine": 0.10,
+      "budget_usd_total": 0, "spent_usd_this_machine": 0.10,
+      "spent_usd_total": 0.10}, "already spent, stream would 429"),
+):
+    PreflightGateway.who, PreflightGateway.posts = who, 0
+    CapGateway.probes, CapGateway.trip_after = 0, 99
+    with tempfile.TemporaryDirectory() as td:
+        out = os.path.join(td, "live.json")
+        p = run("--live", "--model", "mistral-small-latest",
+                "--base", base, "--cap-probe", "8", "--json", out,
+                env={"KEYGATE_TOKEN": "dmy_test_dummy"})
+        assert p.returncode == 2, (why, p.stdout + p.stderr)
+        rep = json.load(open(out))
+        assert rep["live_provider"] is False, (why, rep)
+        assert rep["provider_reached"] == "not_attempted", (why, rep)
+        assert any(b["beat"] == "cap_preflight" and not b["ok"]
+                   for b in rep["beats"]), (why, rep)
+        assert PreflightGateway.posts == 0, (why, "provider call spent")
+        assert "KEYGATE_BUDGET" in rep["error_excerpt"], (why, rep)
+srv.shutdown()
+print("live cap-probe preflight refuses before spending OK")
+
 print("ALL PROVIDER PROOF TESTS PASS")
