@@ -258,8 +258,8 @@ Adoption docs: PROVIDER-RECIPES.md (OpenAI/Groq/OpenRouter/Anthropic/Mistral/Gem
 setups; Mistral proven live against the real provider 2026-12-29,
 the rest render-checked only),
 SECURITY.md (private reporting, operator duties), and
-RELEASE-CHECKLIST.md (what still blocks a stranger install,
-including the LICENSE decision held for the owner).
+RELEASE-CHECKLIST.md (what still blocks a stranger install).
+License: MIT (LICENSE), approved by the owner 2026-12-29.
 
 ## First principles: what this protects, and what it does not
 Keygate protects key **material**, not key **use**. The real secret never

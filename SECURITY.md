@@ -40,5 +40,5 @@ undetected against an external anchor.
 ## Supported versions
 
 Pre-release: only the latest commit on the default branch is
-supported. There is no release or LICENSE yet (see
-RELEASE-CHECKLIST.md); do not redistribute until the owner picks one.
+supported. There is no release yet (see RELEASE-CHECKLIST.md).
+The code is MIT-licensed (LICENSE, owner-approved 2026-12-29).

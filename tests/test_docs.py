@@ -214,7 +214,8 @@ check("fresh-cluster no longer labelled not-yet-live",
 
 # Adoption packaging (queue 4, 2026-12-28): provider recipes, SECURITY,
 # release checklist must exist, stay honest (no real-provider claim yet),
-# and LICENSE must not be silently chosen.
+# LICENSE: MIT approved by owner Gilang Adam 2026-12-29; presence,
+# holder, year and standard grant text are pinned so it cannot drift.
 def _read(name):
     f=os.path.join(ROOT,name)
     return open(f).read() if os.path.exists(f) else ""
@@ -260,7 +261,16 @@ check("anthropic recipe current Bearer shape, x-api-key legacy",
       "Authorization: Bearer" in _rec and "legacy" in _rec.lower()
       and "ANTHROPIC_AUTH_TOKEN" in _rec)
 check("SECURITY.md private report, never public secret", "do not open a public issue" in _secmd.lower() and "real key" in _secmd.lower())
-check("release checklist license held for owner", "LICENSE" in _rel and "owner approval" in _rel and not os.path.exists(os.path.join(ROOT,"LICENSE")))
+_lic=_read("LICENSE")
+check("LICENSE MIT, Gilang Adam 2026, standard text",
+      _lic.startswith("MIT License")
+      and "Copyright (c) 2026 Gilang Adam" in _lic
+      and "Permission is hereby granted, free of charge" in _lic
+      and 'THE SOFTWARE IS PROVIDED "AS IS"' in _lic)
+check("docs name MIT license, none claims no LICENSE",
+      "MIT" in _rel and "[x] LICENSE" in _rel
+      and "no LICENSE" not in _rel and "no release or LICENSE" not in _secmd
+      and "LICENSE" in README and "MIT" in README)
 check("README links adoption docs", all(x in README for x in ("PROVIDER-RECIPES.md","SECURITY.md","RELEASE-CHECKLIST.md")))
 # Public checklist must not contradict the proven README (fresh-host live
 # 2026-12-28, 38 suites): a stranger reading stale blockers is misled.

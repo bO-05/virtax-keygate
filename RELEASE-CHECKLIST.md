@@ -3,7 +3,8 @@
 Status 2026-12-29: proven live on our own native virtax cluster
 (demo path, plus a real Mistral provider proof) and on an isolated
 fresh host from the public clone,
-not yet installed by any external user, no release, no LICENSE.
+not yet installed by any external user, no release yet.
+Licensed MIT (LICENSE), owner-approved 2026-12-29.
 Nothing here is published without owner approval.
 
 ## Blockers, in order
@@ -25,14 +26,10 @@ Nothing here is published without owner approval.
       dummy 200, revoke 403, dollar cap 429; echo upstream,
       host destroyed after. We were the operator, so this is
       not external-user evidence yet.
-- [ ] LICENSE: **owner approval required before adding one.**
-      Recommendation: MIT — virtax itself is open, the wedge is
-      adoption by self-hosted operators, and copyleft would slow
-      exactly the embedding (host service in someone else's
-      cluster.toml) Keygate wants. Apache-2.0 is the alternative
-      if patent-grant language matters more than brevity. Until
-      the owner picks, the repo is all-rights-reserved by default
-      and SECURITY.md says so.
+- [x] LICENSE: MIT, approved by owner Gilang Adam 2026-12-29
+      and added at repo root. MIT over Apache-2.0 for brevity
+      and adoption by self-hosted operators embedding the host
+      service in their own cluster.toml.
 - [x] Remote reconciliation (2026-12-28): remote head verified,
       selected tracked files secret-scanned and snapshot-pushed;
       local-only submission/demo files excluded, never force.
