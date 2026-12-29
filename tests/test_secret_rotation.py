@@ -137,4 +137,32 @@ assert SEEN["auth"] == "Bearer multi-secret-aaa2", SEEN
 st, out = kg2.handle("GET", "/anthropic/v1/charges", D2, b"", "10.64.0.2")
 assert SEEN["auth"] == "Bearer multi-secret-bbb1", SEEN
 
+# The operator token is the kill switch, never an upstream secret:
+# pointing secret_env at it (env-name confusion when adding a second
+# upstream) would inject it to the provider on every call. Refuse to
+# start, and refuse a rotation onto it, secret unchanged.
+os.environ["KG_ROT_OP"] = "op-token-for-tests-0123456789"
+for bad_cfg, bad_secret in (
+        ({"upstreams": [{"name": "mistral",
+                         "upstream": "https://api.mistral.ai",
+                         "secret_env": "KG_ROT_OP",
+                         "allow": [{"method": "POST",
+                                    "prefix": "/v1/chat/completions"}]}],
+          "state_path": os.path.join(d, "state3.json")}, ""),
+        (dict(cfg, state_path=os.path.join(d, "state4.json")),
+         "op-token-for-tests-0123456789")):
+    try:
+        Keygate(bad_cfg, bad_secret,
+                audit_path=os.path.join(d, "audit-bad.jsonl"))
+        raise AssertionError("operator token accepted as upstream secret")
+    except ValueError as e:
+        assert "operator token" in str(e), e
+st, out = kg2.handle("POST", "/keygate/operator/rotate-secret", OP,
+                     json.dumps({"upstream": "openai",
+                                 "secret": "op-token-for-tests-0123456789"}).encode(),
+                     "10.64.0.9")
+assert st == 400, (st, out)
+st, out = kg2.handle("GET", "/openai/v1/charges", D2, b"", "10.64.0.2")
+assert SEEN["auth"] == "Bearer multi-secret-aaa2", SEEN
+
 print("test_secret_rotation: ALL PASS")

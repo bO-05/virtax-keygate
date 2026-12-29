@@ -52,6 +52,11 @@ r = subprocess.run(["sh", os.path.join(root, "scripts", "install.sh"), "/tmp/kg-
 assert r.returncode == 0 and os.access("/tmp/kg-prefix/bin/keygate", os.X_OK), (r.stdout, r.stderr)
 r = subprocess.run(["/tmp/kg-prefix/bin/keygate", "--version"], capture_output=True, text=True)
 assert r.returncode == 0 and r.stdout.startswith("keygate "), r.stdout
+# install.sh also installs the provider-proof harness: the documented
+# in-machine live command must exist where it is run, not only in a checkout
+assert os.access("/tmp/kg-prefix/bin/keygate-provider-proof", os.X_OK), "provider proof not installed"
+r = subprocess.run(["/tmp/kg-prefix/bin/keygate-provider-proof", "--help"], capture_output=True, text=True)
+assert r.returncode == 0 and "--live" in r.stdout, (r.stdout, r.stderr)
 # doctor --wait: boot race (no token yet / gateway down) waits, then reports;
 # permanent problems and bad flags fail fast
 import time as _time

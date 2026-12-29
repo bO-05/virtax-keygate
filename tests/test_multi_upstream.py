@@ -148,4 +148,75 @@ req = urllib.request.Request(BASE1 + "/v1/charges",
 assert urllib.request.urlopen(req, timeout=5).status == 200
 assert SEEN["openai"]["authorization"] == "Bearer openai-secret-aaa", SEEN
 
+
+# Default upstream: adding a named second upstream must not break the
+# existing bare-path machines (queue-1/filming friction 2026-12-29:
+# converting single->multi made /v1/... unknown_upstream, so the demo
+# path died until restore). Mark the existing upstream "default": true
+# and bare paths route to it; named paths still win.
+cfg_def = {"upstreams": [dict(config["upstreams"][0], default=True),
+                         dict(config["upstreams"][1])]}
+kgd = Keygate(cfg_def, "", worker_sock=None,
+              audit_path=os.path.join(tmp, "audit-default.jsonl"))
+gwd = make_server(kgd, "127.0.0.1", 0)
+threading.Thread(target=gwd.serve_forever, daemon=True).start()
+BASED = f"http://127.0.0.1:{gwd.server_address[1]}"
+def calld(method, path, headers=None, data=None):
+    req = urllib.request.Request(BASED + path, method=method, data=data,
+                                 headers=headers or {})
+    try:
+        with urllib.request.urlopen(req, timeout=5) as r:
+            return r.status, r.read()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read()
+st, out = calld("POST", "/keygate/register"); assert st == 200, out
+tokd = json.loads(out)["dummy_token"]
+st, out = calld("GET", "/keygate/whoami")
+who = json.loads(out)
+assert [u.get("default") for u in who["upstreams"]] == [True, False], who
+st, out = calld("GET", "/v1/charges", {"Authorization": "Bearer " + tokd})
+assert st == 200, (st, out)  # bare path = default upstream, unchanged
+assert SEEN["openai"]["path"] == "/v1/charges", SEEN
+assert SEEN["openai"]["authorization"] == "Bearer " + os.environ["KG_TEST_OPENAI_SECRET"], SEEN
+st, out = calld("POST", "/anthropic/v1/messages",
+                {"x-api-key": tokd, "Content-Type": "application/json"}, b"{}")
+assert st == 200, (st, out)  # named still wins over default
+assert SEEN["anthropic"]["x-api-key"] == "anthropic-secret-bbb", SEEN
+# Bare path is judged by the DEFAULT upstream allowlist, not blessed wide.
+st, out = calld("GET", "/admin/keys", {"Authorization": "Bearer " + tokd})
+assert st == 403 and json.loads(out)["code"] == "route_not_allowlisted", (st, out)
+for bad, why in [
+    ({"upstreams": [dict(config["upstreams"][0], default=True),
+                    dict(config["upstreams"][1], default=True)]}, "two defaults"),
+    ({"upstreams": [dict(config["upstreams"][0], default="yes")]}, "non-bool default"),
+]:
+    try:
+        Keygate(bad, "", worker_sock=None,
+                audit_path=os.path.join(tmp, f"audit-{why}.jsonl"))
+        raise AssertionError(f"config accepted but must refuse: {why}")
+    except ValueError:
+        pass
+print("default upstream bare-path OK")
+
+# Unknown config keys refuse to start (queue-1/filming friction
+# 2026-12-29): a typo'd "defualt": true was silently ignored (bare demo
+# path then dies unknown_upstream) and a typo'd budget key silently
+# left spend unbounded. Refuse, naming the typo and the likely key.
+for bad, typo, likely in [
+    ({"upstreams": [dict(config["upstreams"][0], defualt=True)]},
+     "defualt", "default"),
+    ({"upstreams": [dict(config["upstreams"][0])],
+      "budget_usd_per_machin": 1.0, "cost_per_call_usd": 0.01},
+     "budget_usd_per_machin", "budget_usd_per_machine"),
+    ({"allowed_identites": ["m1"]}, "allowed_identites",
+     "allowed_identities"),
+]:
+    try:
+        Keygate(bad, "", worker_sock=None,
+                audit_path=os.path.join(tmp, f"audit-typo-{typo}.jsonl"))
+        raise AssertionError(f"typo config accepted: {typo}")
+    except ValueError as e:
+        assert typo in str(e) and likely in str(e), (typo, e)
+print("unknown config key refusal OK")
+
 print("test_multi_upstream OK")
