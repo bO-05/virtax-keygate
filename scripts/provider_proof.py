@@ -50,11 +50,12 @@ Two modes:
       No network, no spend: assembles the four one-wake JSON pieces
       into one verdict -- every required beat ok, denied beats spent
       zero, same model/upstream, no local-fake/plan piece passed off
-      as live, no secret-shaped string in any file. Fails naming
+      as live, no duplicated piece counted as two beats, no
+      secret-shaped string in any file. Fails naming
       exactly what is still owed, so a missing beat cannot become a
       false real-provider claim.
 """
-import argparse, contextlib, http.client, io, json, math, os, re, ssl, sys, tempfile, threading, time
+import argparse, contextlib, hashlib, http.client, io, json, math, os, re, ssl, sys, tempfile, threading, time
 import urllib.error, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -898,7 +899,7 @@ def verify(paths, json_path):
     provider, all pieces same model+upstream, no local-fake/plan
     piece passed off as live, and no secret-shaped string in any
     file. Anything owed is named exactly."""
-    problems, pieces = [], []
+    problems, pieces, seen = [], [], {}
     for path in paths:
         try:
             raw = open(path).read()
@@ -906,6 +907,18 @@ def verify(paths, json_path):
         except (OSError, ValueError) as e:
             problems.append(f"{path}: unreadable proof JSON ({e})")
             continue
+        # One piece counted twice is not two beats: passing the
+        # parent file twice (or a copy named fork.json) must not
+        # stand in for the fork stream that never ran. Identical
+        # bytes are the same evidence, counted once.
+        digest = hashlib.sha256(raw.encode()).hexdigest()
+        if digest in seen:
+            problems.append(f"{path}: duplicate of {seen[digest]} "
+                            f"(identical proof piece); each beat "
+                            f"needs its own run, a copy proves "
+                            f"nothing new")
+            continue
+        seen[digest] = path
         if SECRET_SHAPED.search(raw):
             problems.append(f"{path}: secret-shaped string in proof "
                             f"file; packet refused, rotate anything "

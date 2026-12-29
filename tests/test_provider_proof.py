@@ -649,6 +649,16 @@ with tempfile.TemporaryDirectory() as td:
     # Missing revoke piece: fails, names the owed beat.
     p = run("--verify", *paths[:3])
     assert p.returncode == 1 and "identity_revoked" in p.stdout, p.stdout
+    # Fork stream never ran, parent piece passed twice: one piece
+    # counted twice is not two beats, must not verdict complete.
+    p = run("--verify", paths[0], paths[0], paths[1], paths[3])
+    assert p.returncode == 1 and "duplicate" in p.stdout, p.stdout
+    assert "two live_stream" in p.stdout, p.stdout
+    # A byte-identical copy renamed fork.json is the same evidence.
+    json.dump(_pieces["parent.json"], open(paths[2], "w"))
+    p = run("--verify", *paths)
+    assert p.returncode == 1 and "duplicate" in p.stdout, p.stdout
+    json.dump(_pieces["fork.json"], open(paths[2], "w"))
     # Local-fake/plan piece can never pass as live proof.
     fake = dict(_pieces["parent.json"], mode="local-fake",
                 live_provider=False)
