@@ -1047,7 +1047,16 @@ gateway user cannot create its tmp state file and every
 state-saving call fails; if register/charges answer 500
 `gateway_internal_error`, chown the state directory to the gateway
 user on the host and retry. Preflight GO alone does not catch it —
-the in-machine doctor + charges below do.
+the in-machine doctor + charges below do. Kernel-upgrade trap,
+measured live 2026-12-30: when the host kernel moved
+(6.18.0-boxd6 → boxd7), the virtax worker crash-looped on
+`modprobe: FATAL: Module virtax_host not found` because the DKMS
+module was built only for the old kernel, so the gateway was down
+and preflight answered NO-GO. Fix: install the new kernel's headers
+package, let DKMS build `virtax-host` for it, `modprobe virtax_host`,
+restart the worker, chown the state directory again (the worker
+restart re-roots it), then preflight GO + doctor all-good +
+/v1/charges 200 re-proven on the new kernel the same wake.
 until it is restarted from the host's demo-secret file; and after a
 restart the gateway's in-memory secret can disagree with that file
 (401), because editing the secret store and re-running
