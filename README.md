@@ -855,6 +855,7 @@ no real keys, no network beyond localhost:
 
     python3 scripts/run_tests.py            # all 38 suites (~36s here), exit 0 = pass
     python3 scripts/run_tests.py fork       # or one area, by name substring
+    pytest -q                               # same suites, via tests/pytest_suites.py
 
 Each row below names the suite behind the claim and whether it was also
 proven live on the native cluster.
